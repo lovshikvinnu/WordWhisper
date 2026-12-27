@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Single-color Android 13+ themed icon layer inside 66dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <path
+        android:pathData="M45,35 L45,42 M54,30 L54,44 M63,35 L63,42"
+        android:strokeColor="#000000"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+
+    <path
+        android:pathData="M54,53 C48,48.5 39,47.5 30,50 L30,72.5 C39,70 48,71 54,75.5 C60,71 69,70 78,72.5 L78,50 C69,47.5 60,48.5 54,53 Z"
+        android:fillColor="#000000" />
+    <path
+        android:pathData="M54,53.5 L54,74.8"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="2.2"
+        android:strokeLineCap="round" />
+</vector>

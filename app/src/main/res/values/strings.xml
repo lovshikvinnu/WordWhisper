@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WordWhisper</string>
+    <string name="tab_reading">Reading</string>
+    <string name="tab_saved">Saved</string>
+    <string name="tab_history">History</string>
+    <string name="notification_channel_name">Reading Session</string>
+    <string name="notification_channel_description">Shows when WordWhisper is listening on-device during an active reading session.</string>
+    <string name="notification_listening">Listening on-device (microphone active)</string>
+    <string name="notification_paused">Paused — microphone released</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_stop">Stop</string>
+    <string name="definitions_channel_name">Word Definitions</string>
+    <string name="definitions_channel_description">Silent definitions shown on the lock screen or when the floating overlay is unavailable.</string>
+    <string name="action_save">Save</string>
+    <string name="action_saved">Saved</string>
+</resources>

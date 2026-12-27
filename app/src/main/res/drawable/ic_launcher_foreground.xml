@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Kept safely within the 66dp adaptive icon safe zone (x,y in 21..87 on a 108dp viewport). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Minimalist whisper soundwave (3 calm rounded bars in soft sage-teal) -->
+    <path
+        android:pathData="M45,35 L45,42"
+        android:strokeColor="#87D6D1"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,30 L54,44"
+        android:strokeColor="#87D6D1"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M63,35 L63,42"
+        android:strokeColor="#87D6D1"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round" />
+
+    <!-- Open literary book silhouette (warm paper ivory) -->
+    <path
+        android:pathData="M54,53 C48,48.5 39,47.5 30,50 L30,72.5 C39,70 48,71 54,75.5 C60,71 69,70 78,72.5 L78,50 C69,47.5 60,48.5 54,53 Z"
+        android:fillColor="#FAF9F6" />
+
+    <!-- Subtle center book spine -->
+    <path
+        android:pathData="M54,53.5 L54,74.8"
+        android:strokeColor="#334173"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round" />
+</vector>
