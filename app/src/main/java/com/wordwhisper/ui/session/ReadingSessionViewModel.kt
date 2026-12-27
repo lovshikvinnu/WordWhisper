@@ -3,6 +3,8 @@ package com.wordwhisper.ui.session
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.wordwhisper.data.local.DisplayPreferences
+import com.wordwhisper.data.local.DisplaySettings
 import com.wordwhisper.domain.model.LookupResult
 import com.wordwhisper.domain.model.SessionState
 import com.wordwhisper.domain.model.WordDefinition
@@ -29,6 +31,7 @@ data class ReadingSessionUiState(
     val errorMessage: String? = null,
     val infoMessage: String? = null,
     val notFoundSuggestions: List<String> = emptyList(),
+    val displaySettings: DisplaySettings = DisplaySettings(),
 )
 
 class ReadingSessionViewModel(
@@ -37,9 +40,14 @@ class ReadingSessionViewModel(
     private val removeSavedWordUseCase: RemoveSavedWordUseCase,
     private val observeSavedWordsUseCase: ObserveSavedWordsUseCase,
     private val sessionController: ReadingSessionController,
+    private val displayPreferences: DisplayPreferences? = null,
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ReadingSessionUiState())
+    private val _uiState = MutableStateFlow(
+        ReadingSessionUiState(
+            displaySettings = displayPreferences?.settings?.value ?: DisplaySettings(),
+        )
+    )
     val uiState: StateFlow<ReadingSessionUiState> = _uiState.asStateFlow()
 
     private var savedObserverJob: Job? = null
@@ -61,10 +69,31 @@ class ReadingSessionViewModel(
                 _uiState.update { it.copy(lastSpokenWord = word) }
             }
         }
+        // Spoken words are looked up once inside ReadingSessionService (so overlays & lock-screen
+        // notifications work even when the app is backgrounded or screen is off).
         viewModelScope.launch {
             sessionController.recognizedWords.collect { spokenWord ->
-                _uiState.update { it.copy(query = spokenWord) }
-                performLookup(spokenWord, isSpokenWord = true)
+                _uiState.update {
+                    it.copy(
+                        query = spokenWord,
+                        isLoading = true,
+                        errorMessage = null,
+                        infoMessage = null,
+                        notFoundSuggestions = emptyList(),
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            sessionController.spokenLookupResults.collect { result ->
+                applyLookupResult(result)
+            }
+        }
+        displayPreferences?.let { prefs ->
+            viewModelScope.launch {
+                prefs.settings.collect { settings ->
+                    _uiState.update { it.copy(displaySettings = settings) }
+                }
             }
         }
     }
@@ -80,6 +109,14 @@ class ReadingSessionViewModel(
         if (_uiState.value.sessionState == SessionState.ERROR) {
             sessionController.reset()
         }
+    }
+
+    fun onSetFloatingCardEnabled(enabled: Boolean) {
+        displayPreferences?.setFloatingCardEnabled(enabled)
+    }
+
+    fun onSetLockScreenNotificationsEnabled(enabled: Boolean) {
+        displayPreferences?.setLockScreenNotificationsEnabled(enabled)
     }
 
     fun onQueryChanged(newQuery: String) {
@@ -107,58 +144,62 @@ class ReadingSessionViewModel(
                 )
             }
 
-            when (val result = lookupWordUseCase(rawWord, isSpokenWord = isSpokenWord)) {
-                is LookupResult.Success -> {
-                    val definition = result.definition
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            currentDefinition = definition,
-                            errorMessage = null,
-                            infoMessage = null,
-                            notFoundSuggestions = emptyList(),
-                        )
-                    }
-                    observeSavedStatus(definition.word)
-                }
+            applyLookupResult(lookupWordUseCase(rawWord, isSpokenWord = isSpokenWord))
+        }
+    }
 
-                is LookupResult.NotFound -> {
-                    savedObserverJob?.cancel()
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            currentDefinition = null,
-                            isCurrentWordSaved = false,
-                            errorMessage = null,
-                            infoMessage = "No definition found for \"${result.word}\".",
-                            notFoundSuggestions = result.suggestions,
-                        )
-                    }
+    private fun applyLookupResult(result: LookupResult) {
+        when (result) {
+            is LookupResult.Success -> {
+                val definition = result.definition
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        currentDefinition = definition,
+                        errorMessage = null,
+                        infoMessage = null,
+                        notFoundSuggestions = emptyList(),
+                    )
                 }
+                observeSavedStatus(definition.word)
+            }
 
-                is LookupResult.NetworkError -> {
-                    savedObserverJob?.cancel()
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            currentDefinition = null,
-                            isCurrentWordSaved = false,
-                            errorMessage = result.message,
-                            infoMessage = null,
-                            notFoundSuggestions = emptyList(),
-                        )
-                    }
+            is LookupResult.NotFound -> {
+                savedObserverJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        currentDefinition = null,
+                        isCurrentWordSaved = false,
+                        errorMessage = null,
+                        infoMessage = "No definition found for \"${result.word}\".",
+                        notFoundSuggestions = result.suggestions,
+                    )
                 }
+            }
 
-                LookupResult.EmptyInput -> {
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = null,
-                            infoMessage = "Enter a word to look up.",
-                            notFoundSuggestions = emptyList(),
-                        )
-                    }
+            is LookupResult.NetworkError -> {
+                savedObserverJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        currentDefinition = null,
+                        isCurrentWordSaved = false,
+                        errorMessage = result.message,
+                        infoMessage = null,
+                        notFoundSuggestions = emptyList(),
+                    )
+                }
+            }
+
+            LookupResult.EmptyInput -> {
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = null,
+                        infoMessage = "Enter a word to look up.",
+                        notFoundSuggestions = emptyList(),
+                    )
                 }
             }
         }
@@ -198,6 +239,7 @@ class ReadingSessionViewModel(
             removeSavedWordUseCase: RemoveSavedWordUseCase,
             observeSavedWordsUseCase: ObserveSavedWordsUseCase,
             sessionController: ReadingSessionController,
+            displayPreferences: DisplayPreferences,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -207,6 +249,7 @@ class ReadingSessionViewModel(
                     removeSavedWordUseCase = removeSavedWordUseCase,
                     observeSavedWordsUseCase = observeSavedWordsUseCase,
                     sessionController = sessionController,
+                    displayPreferences = displayPreferences,
                 ) as T
             }
         }

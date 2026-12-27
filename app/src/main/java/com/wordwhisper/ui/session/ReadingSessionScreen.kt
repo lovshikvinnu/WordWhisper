@@ -1,8 +1,11 @@
 package com.wordwhisper.ui.session
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -42,9 +45,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -52,7 +60,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wordwhisper.data.local.DisplaySettings
 import com.wordwhisper.domain.model.SessionState
 import com.wordwhisper.service.ReadingSessionService
 
@@ -63,7 +75,19 @@ fun ReadingSessionScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = Settings.canDrawOverlays(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val requiredPermissions = buildList {
         add(Manifest.permission.RECORD_AUDIO)
@@ -127,6 +151,20 @@ fun ReadingSessionScreen(
             onPause = { ReadingSessionService.pause(context) },
             onStop = { ReadingSessionService.stop(context) },
             onDismissError = viewModel::onClearSessionError,
+        )
+
+        DisplaySettingsCard(
+            hasOverlayPermission = hasOverlayPermission,
+            settings = uiState.displaySettings,
+            onOpenOverlaySettings = {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                )
+                runCatching { context.startActivity(intent) }
+            },
+            onFloatingCardChanged = viewModel::onSetFloatingCardEnabled,
+            onLockScreenNotificationsChanged = viewModel::onSetLockScreenNotificationsEnabled,
         )
 
         LookupSection(
@@ -353,6 +391,95 @@ private fun SessionControlsCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Stop")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DisplaySettingsCard(
+    hasOverlayPermission: Boolean,
+    settings: DisplaySettings,
+    onOpenOverlaySettings: () -> Unit,
+    onFloatingCardChanged: (Boolean) -> Unit,
+    onLockScreenNotificationsChanged: (Boolean) -> Unit,
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Display Settings",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = if (hasOverlayPermission) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                ) {
+                    Text(
+                        text = if (hasOverlayPermission) "Overlay granted" else "Overlay not granted",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (hasOverlayPermission) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (!hasOverlayPermission) {
+                OutlinedButton(
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Grant Overlay Permission")
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Floating card (screen on)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = settings.floatingCardEnabled,
+                    onCheckedChange = onFloatingCardChanged,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Lock-screen notifications (screen off)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = settings.lockScreenNotificationsEnabled,
+                    onCheckedChange = onLockScreenNotificationsChanged,
+                )
             }
         }
     }

@@ -2,6 +2,7 @@ package com.wordwhisper.di
 
 import android.content.Context
 import androidx.room.Room
+import com.wordwhisper.data.local.DisplayPreferences
 import com.wordwhisper.data.local.WordWhisperDatabase
 import com.wordwhisper.data.remote.DictionaryApiClient
 import com.wordwhisper.data.remote.FreeDictionaryApiClient
@@ -54,4 +55,5 @@ class AppContainer(context: Context) {
         ObserveSavedWordsUseCase(dictionaryRepository)
 
     val sessionController: ReadingSessionController = ReadingSessionController()
+    val displayPreferences: DisplayPreferences = DisplayPreferences(appContext)
 }

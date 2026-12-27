@@ -38,9 +38,16 @@ class SpokenWordFilter(
             return null
         }
 
-        val wordCount = cleaned.split(' ').count { it.isNotEmpty() }
+        val tokens = cleaned.split(' ').filter { it.isNotEmpty() }
+        val wordCount = tokens.size
         if (wordCount == 0 || wordCount > maxWords) {
             onRejected?.invoke(rawTranscript, cleaned, "wordCount=$wordCount>$maxWords")
+            return null
+        }
+
+        // Reject collapsed 2-word fragments containing possessive "'s" (e.g. "Rinda's V" -> "rinds").
+        if (wordCount == 2 && tokens.any { it.endsWith("'s") || it.endsWith("’s") }) {
+            onRejected?.invoke(rawTranscript, cleaned, "possessiveFragment")
             return null
         }
 

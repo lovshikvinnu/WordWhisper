@@ -86,6 +86,7 @@ fun WordWhisperNavHost(container: AppContainer) {
                         removeSavedWordUseCase = container.removeSavedWordUseCase,
                         observeSavedWordsUseCase = container.observeSavedWordsUseCase,
                         sessionController = container.sessionController,
+                        displayPreferences = container.displayPreferences,
                     ),
                 )
                 ReadingSessionScreen(viewModel = sessionViewModel)

@@ -123,4 +123,25 @@ class SpokenWordFilterTest {
             reasons,
         )
     }
+
+    @Test
+    fun `rejects collapsed two-word possessive fragments`() {
+        val reasons = mutableListOf<String>()
+        val filter = SpokenWordFilter(
+            maxWords = 4,
+            onRejected = { _, normalized, reason -> reasons.add("$normalized:$reason") },
+        )
+
+        assertNull(filter.filter("Rinda's V"))
+        assertNull(filter.filter("John's book"))
+        assertEquals("don't", filter.filter("Don't"))
+
+        assertEquals(
+            listOf(
+                "rinda's v:possessiveFragment",
+                "john's book:possessiveFragment",
+            ),
+            reasons,
+        )
+    }
 }

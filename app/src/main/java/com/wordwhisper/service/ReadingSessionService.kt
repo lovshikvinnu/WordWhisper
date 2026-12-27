@@ -16,6 +16,8 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -23,17 +25,29 @@ import com.wordwhisper.BuildConfig
 import com.wordwhisper.MainActivity
 import com.wordwhisper.R
 import com.wordwhisper.WordWhisperApp
+import com.wordwhisper.data.local.DisplayPreferences
+import com.wordwhisper.domain.model.LookupResult
 import com.wordwhisper.domain.model.SessionState
+import com.wordwhisper.domain.model.WordDefinition
+import com.wordwhisper.domain.usecase.LookupWordUseCase
+import com.wordwhisper.domain.usecase.ObserveSavedWordsUseCase
+import com.wordwhisper.domain.usecase.RemoveSavedWordUseCase
+import com.wordwhisper.domain.usecase.SaveWordUseCase
 import com.wordwhisper.service.audio.AudioEngines
 import com.wordwhisper.service.audio.AudioPipelineProcessor
 import com.wordwhisper.service.audio.SherpaAudioPipelineFactory
 import com.wordwhisper.service.audio.SpokenWordFilter
+import com.wordwhisper.service.display.DefinitionDisplayRouter
+import com.wordwhisper.service.display.DefinitionDisplayTarget
+import com.wordwhisper.service.notification.DefinitionNotificationHelper
+import com.wordwhisper.service.overlay.FloatingCardOverlayManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicReference
@@ -54,7 +68,15 @@ class ReadingSessionService : Service() {
     private val activeAudioRecord = AtomicReference<AudioRecord?>(null)
 
     private lateinit var controller: ReadingSessionController
+    private lateinit var displayPreferences: DisplayPreferences
+    private lateinit var lookupWordUseCase: LookupWordUseCase
+    private lateinit var saveWordUseCase: SaveWordUseCase
+    private lateinit var removeSavedWordUseCase: RemoveSavedWordUseCase
+    private lateinit var observeSavedWordsUseCase: ObserveSavedWordsUseCase
     private lateinit var notificationManager: NotificationManager
+    private lateinit var powerManager: PowerManager
+    private lateinit var definitionNotificationHelper: DefinitionNotificationHelper
+    private lateinit var overlayManager: FloatingCardOverlayManager
 
     @Volatile
     private var isForegroundActive = false
@@ -67,11 +89,26 @@ class ReadingSessionService : Service() {
 
     private var captureJob: Job? = null
     private var initJob: Job? = null
+    private var spokenLookupJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
-        controller = (application as WordWhisperApp).container.sessionController
+        val container = (application as WordWhisperApp).container
+        controller = container.sessionController
+        displayPreferences = container.displayPreferences
+        lookupWordUseCase = container.lookupWordUseCase
+        saveWordUseCase = container.saveWordUseCase
+        removeSavedWordUseCase = container.removeSavedWordUseCase
+        observeSavedWordsUseCase = container.observeSavedWordsUseCase
         notificationManager = getSystemService(NotificationManager::class.java)
+        powerManager = getSystemService(PowerManager::class.java)
+        definitionNotificationHelper = DefinitionNotificationHelper(this)
+        overlayManager = FloatingCardOverlayManager(
+            context = this,
+            observeIsSaved = observeSavedWordsUseCase::observeIsSaved,
+            onToggleSave = ::toggleSaveFromOverlay,
+            scope = serviceScope,
+        )
         ensureNotificationChannel()
     }
 
@@ -89,6 +126,9 @@ class ReadingSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        overlayManager.dismiss()
+        spokenLookupJob?.cancel()
+        spokenLookupJob = null
         stopCaptureAndReleaseMic()
         initJob?.cancel()
         initJob = null
@@ -126,6 +166,7 @@ class ReadingSessionService : Service() {
 
     private fun handlePause() {
         Log.d(TAG, "State transition -> PAUSED (releasing microphone)")
+        overlayManager.dismiss()
         initJob?.cancel()
         initJob = null
         stopCaptureAndReleaseMic()
@@ -273,6 +314,7 @@ class ReadingSessionService : Service() {
                                 Log.d(TAG, "accepted=\"$word\"")
                             }
                             controller.onWordRecognized(word)
+                            handleSpokenWordLookup(word)
                         }
                     }
                     readCount == AudioRecord.ERROR_INVALID_OPERATION ||
@@ -363,10 +405,66 @@ class ReadingSessionService : Service() {
         audioEngines = null
     }
 
+    private fun handleSpokenWordLookup(spokenWord: String) {
+        spokenLookupJob?.cancel()
+        spokenLookupJob = serviceScope.launch {
+            val result = lookupWordUseCase(spokenWord, isSpokenWord = true)
+            controller.onSpokenLookupResult(result)
+
+            if (result is LookupResult.Success) {
+                routeResolvedDefinition(result.definition)
+            }
+        }
+    }
+
+    private suspend fun routeResolvedDefinition(definition: WordDefinition) {
+        val prefs = displayPreferences.settings.value
+        val target = DefinitionDisplayRouter.route(
+            isAppInForeground = controller.isAppInForeground.value,
+            isScreenInteractive = powerManager.isInteractive,
+            hasOverlayPermission = Settings.canDrawOverlays(this),
+            floatingCardEnabled = prefs.floatingCardEnabled,
+            lockScreenNotificationsEnabled = prefs.lockScreenNotificationsEnabled,
+        )
+
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "route word=\"${definition.word}\" -> $target")
+        }
+
+        when (target) {
+            DefinitionDisplayTarget.IN_APP -> Unit
+            DefinitionDisplayTarget.FLOATING_OVERLAY -> {
+                val shown = overlayManager.show(definition)
+                if (!shown && prefs.lockScreenNotificationsEnabled) {
+                    val isSaved = observeSavedWordsUseCase.observeIsSaved(definition.word).first()
+                    definitionNotificationHelper.showDefinition(definition, isSaved = isSaved)
+                }
+            }
+            DefinitionDisplayTarget.LOCK_SCREEN_NOTIFICATION -> {
+                val isSaved = observeSavedWordsUseCase.observeIsSaved(definition.word).first()
+                definitionNotificationHelper.showDefinition(definition, isSaved = isSaved)
+            }
+            DefinitionDisplayTarget.NONE -> Unit
+        }
+    }
+
+    private fun toggleSaveFromOverlay(definition: WordDefinition, currentlySaved: Boolean) {
+        serviceScope.launch {
+            if (currentlySaved) {
+                removeSavedWordUseCase(definition.word)
+            } else {
+                saveWordUseCase(definition.word, definition.definition)
+            }
+        }
+    }
+
     private fun cleanupAndStop(
         finalState: SessionState = SessionState.STOPPED,
         message: String? = null,
     ) {
+        overlayManager.dismiss()
+        spokenLookupJob?.cancel()
+        spokenLookupJob = null
         initJob?.cancel()
         initJob = null
         stopCaptureAndReleaseMic()

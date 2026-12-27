@@ -77,7 +77,7 @@ class ViewModelTests {
     }
 
     @Test
-    fun `spoken word emission automatically looks up definition`() = runTest {
+    fun `spoken lookup result from service updates card without duplicate lookup`() = runTest {
         val repo = FakeDictionaryRepository()
         val controller = ReadingSessionController()
         val vm = ReadingSessionViewModel(
@@ -91,9 +91,26 @@ class ViewModelTests {
         advanceUntilIdle()
         controller.onWordRecognized("ephemeral")
         advanceUntilIdle()
-
         assertEquals("ephemeral", vm.uiState.value.lastSpokenWord)
         assertEquals("ephemeral", vm.uiState.value.query)
+        assertTrue(vm.uiState.value.isLoading)
+
+        controller.onSpokenLookupResult(
+            LookupResult.Success(
+                WordDefinition(
+                    word = "ephemeral",
+                    phonetic = "/ɪˈfɛm.ə.ɹəl/",
+                    partOfSpeech = "adjective",
+                    definition = "Lasting for a very short time.",
+                    example = null,
+                    cachedAt = 1_000L,
+                    fromCache = false,
+                )
+            )
+        )
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isLoading)
         assertEquals("ephemeral", vm.uiState.value.currentDefinition?.word)
     }
 

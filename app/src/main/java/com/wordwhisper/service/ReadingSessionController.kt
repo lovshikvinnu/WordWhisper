@@ -1,5 +1,6 @@
 package com.wordwhisper.service
 
+import com.wordwhisper.domain.model.LookupResult
 import com.wordwhisper.domain.model.SessionState
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,8 +24,18 @@ class ReadingSessionController {
     private val _lastSpokenWord = MutableStateFlow<String?>(null)
     val lastSpokenWord: StateFlow<String?> = _lastSpokenWord.asStateFlow()
 
+    private val _isAppInForeground = MutableStateFlow(false)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
     private val _recognizedWords = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val recognizedWords: SharedFlow<String> = _recognizedWords.asSharedFlow()
+
+    private val _spokenLookupResults = MutableSharedFlow<LookupResult>(extraBufferCapacity = 16)
+    val spokenLookupResults: SharedFlow<LookupResult> = _spokenLookupResults.asSharedFlow()
+
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+    }
 
     fun onStateChanged(state: SessionState, message: String? = null) {
         _sessionState.value = state
@@ -39,6 +50,10 @@ class ReadingSessionController {
     fun onWordRecognized(word: String) {
         _lastSpokenWord.value = word
         _recognizedWords.tryEmit(word)
+    }
+
+    fun onSpokenLookupResult(result: LookupResult) {
+        _spokenLookupResults.tryEmit(result)
     }
 
     fun reset() {
