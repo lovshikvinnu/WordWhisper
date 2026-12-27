@@ -91,6 +91,12 @@ See [PRIVACY.md](PRIVACY.md) for the full privacy statement.
 
 ## Setup & Build
 
+**Prerequisites:**
+- JDK 17 and Android SDK (API 35)
+- **Windows PowerShell** (or `pwsh`) with `tar` available on `PATH` (built into Windows 10/11) for `scripts/download_models.ps1` *(no `.sh` equivalent is provided yet for macOS/Linux)*
+- **Python 3** (standard library only; no `pip install` required) for `scripts/build_offline_dict.py`
+- Internet access to download the model and dictionary assets from GitHub Releases
+
 Large binary assets are intentionally gitignored. Run both setup scripts once before building:
 
 ```powershell
@@ -117,6 +123,8 @@ Build and verify:
 # Optional: include additional ABIs (e.g., for x86_64 emulators)
 .\gradlew.bat assembleDebug -PtargetAbis=arm64-v8a,x86_64 --no-daemon
 ```
+
+> **Note:** `assembleRelease` produces an **unsigned** APK (`app-arm64-v8a-release-unsigned.apk`). No release keystore is configured in this repository.
 
 ---
 
@@ -152,12 +160,23 @@ app/src/main/java/com/wordwhisper/
 
 ---
 
+## License
+
+WordWhisper's original source code is **source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE)** (not OSI-approved open-source software). You may view, modify, improve, and contribute to the project for non-commercial purposes under those terms; commercial use requires separate permission from the project owner.
+
+Third-party models, datasets, and libraries retain their own separate licenses and are **not** governed by WordWhisper's license. See:
+- [LICENSE](LICENSE) — PolyForm Noncommercial License 1.0.0
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — third-party attributions and license notices
+- [CONTRIBUTING.md](CONTRIBUTING.md) — contribution guidelines and privacy/offline requirements
+- [PRIVACY.md](PRIVACY.md) — privacy statement
+
 ## Third-Party Credits
 
-WordWhisper is built on open-source software and open data with zero paid APIs:
-- [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) & Silero VAD
+WordWhisper relies on third-party software, models, and datasets with zero paid APIs:
+- [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) & Silero VAD (MIT upstream)
+- NVIDIA `parakeet-tdt_ctc-110m` (CC BY 4.0) & OpenAI Whisper fallbacks (MIT)
 - Open English WordNet 2025+ (CC BY 4.0) & Princeton WordNet 3.1
-- [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) (MIT) & `enable1` (Public Domain)
-- [Free Dictionary API](https://dictionaryapi.dev/) (keyless public enrichment)
+- [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) (MIT) & `enable1` (public domain — see manual verification note in `THIRD_PARTY_NOTICES.md`)
+- [Free Dictionary API](https://dictionaryapi.dev/) (keyless external enrichment service)
 
-Full licenses and attribution notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Full licenses and verification notes are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
