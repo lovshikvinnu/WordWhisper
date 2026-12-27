@@ -32,7 +32,7 @@
 
 | Permission | Type | Why Needed | When Requested | Fallback if Denied |
 |---|---|---|---|---|
-| `POST_NOTIFICATIONS` | Runtime (API 33+) | Display ongoing session notification (with Pause/Stop) and silent screen-off word-result notifications. | In-context during setup / before first session on Android 13+. | Service still operates if mic granted (visible in Android FGS Task Manager), with in-app warning banner and in-app result display; screen-off results saved to notebook. |
+| `POST_NOTIFICATIONS` | Runtime (API 33+) | Controls notification-drawer visibility for the ongoing session notice and availability of word-result notifications (including screen-off results). Does **not** prevent calling `startForeground()`, and active FGS remains discoverable/stoppable in Android's system Task Manager. | In-context during setup / before first session on Android 13+. | Pre-session disclosure explains reduced experience. Ongoing FGS notice is hidden from drawer (still visible in Task Manager); **word-result notifications (including screen-off) are unavailable**; results are saved locally for viewing when user next opens app. Screen-on overlay works independently if separately granted. |
 | `SYSTEM_ALERT_WINDOW` | Special access (Settings toggle) | Display floating vocabulary card over other apps while the screen is on. | Optional, in-context with Settings redirect (`ACTION_MANAGE_OVERLAY_PERMISSION`). | Use in-app card (when visible) and silent word-result notification otherwise. |
 
 ### Explicitly Prohibited Permissions
@@ -66,10 +66,10 @@ WordWhisper **must not** declare or request:
 
 ## 4. Data Storage & Backup Considerations
 
-- **Local Room/SQLite database:** Stored in app-private internal storage (`context.getDatabasePath(...)`). Contains:
-  - `VocabularyEntry` (looked-up words, definitions, phonetics text, examples, synonyms, source attribution, timestamps).
-  - `ReadingSession` (session timestamps, final state, duration, accepted count).
-  - `SessionWord` (accepted word text, timestamp, lookup status, model ID, optional confidence).
+- **Local Room/SQLite database:** Stored in app-private internal storage (`context.getDatabasePath(...)`). Logically separated into three independent concepts (see [`SYSTEM_ARCHITECTURE.md`](SYSTEM_ARCHITECTURE.md) Section 7 and ADR-013):
+  - **Dictionary cache** (reusable fetched definitions, phonetics text, examples, synonyms, source attribution, timestamps).
+  - **Saved vocabulary** (words explicitly bookmarked by the user for offline review).
+  - **Session history** (`ReadingSession` metadata + `SessionWord` recognition/lookup events; never owns reusable definitions).
 - **No encryption overkill claims:** Standard Android app-private sandbox + OS full-disk/file-based encryption applies. Do not claim custom cryptographic hardening unless implemented and verified.
 - **Android Auto Backup (`allowBackup`):** Review in M1 planning — decide whether to disable automatic cloud backup of reading history (`android:allowBackup="false"` or explicit `dataExtractionRules`) so vocabulary history is not unexpectedly synced off-device without user consent. *(Flagged for M1 planning decision.)*
 - **User data control:** Provide an explicit in-app option (planned in UX milestone) to delete individual words, clear session history, or wipe cached dictionary entries.
@@ -98,7 +98,7 @@ WordWhisper **must not** declare or request:
 | ID | Threat / Risk | Vector / Trigger | Impact | Mitigation | Residual Risk |
 |---|---|---|---|---|---|
 | **TH-01** | Unintended / covert microphone capture | Bug leaves `AudioRecord` open on Pause, Stop, error, or background kill | Severe privacy breach | Single FGS lifecycle owner; synchronous `AudioRecord.stop()` on Pause/Stop; `START_NOT_STICKY`; OS green mic dot + ongoing notification; automated lifecycle tests | Low (verified on device) |
-| **TH-02** | Ambient conversation leakage via network | Multi-word speech sent to dictionary API | High privacy breach | Local VAD + max utterance cap + strict single-token validator + confidence gate before any network call; zero audio upload | Low (isolated misrecognized single words may trigger a lookup if online) |
+| **TH-02** | Ambient conversation / speaker leakage via network | Multi-word speech, TV, or another speaker's single word sent to dictionary API | High privacy breach | Local VAD + duration/endpoint stability + strict single-token validator + meaningful confidence gate + duplicate suppression before any network call; zero audio upload. **Known limit:** MVP has no speaker ID verification; an isolated ambient word may still trigger a lookup if online. | Low–Medium (honestly disclosed; measured via M2 negative controls) |
 | **TH-03** | Malicious / corrupted dictionary JSON | Compromised API, MITM, or upstream schema breakage | App crash, DoS, XSS-like injection | HTTPS-only, cleartext disabled, response size cap, strict JSON parser, plain-text rendering only (no `WebView`), no definition fabrication | Low |
 | **TH-04** | Supply-chain risk in speech model / SDK | Compromised download mirror or unverified binary | Code/data compromise or license violation | Official sources only, pinned versions, SHA-256 checksum verification, documented licenses (Apache 2.0 / MIT / model weights) | Low |
 | **TH-05** | Sensitive info visible on lock screen | User looks up private/embarrassing word while screen is locked | Medium privacy | Default word-result notification uses `VISIBILITY_PRIVATE` on secure lock screens (configurable if user opts in to public lock-screen meanings) | Low (controlled by user OS settings) |
@@ -128,8 +128,9 @@ Before requesting `RECORD_AUDIO`, the onboarding/permission prompt must clearly 
 | **PAC-02** | Zero bytes of audio leave the device during active screen-on and screen-off sessions. | Packet capture / proxy inspection on test device + code audit |
 | **PAC-03** | Zero raw audio files (`.pcm`, `.wav`, `.mp3`, `.ogg`) are created in app storage or cache during a 30-minute session. | `adb shell` file inspection after session |
 | **PAC-04** | Outbound HTTP requests contain only HTTPS `GET` requests for validated single-word lookups (no cookies, auth headers, audio URLs, or telemetry). | `MockWebServer` unit test + test-device proxy inspection |
-| **PAC-05** | **Pause** halts `AudioRecord` reads immediately; **Stop** releases `AudioRecord` and removes the ongoing notification; Android's microphone privacy indicator clears. | Physical-device test + instrumented lifecycle test |
+| **PAC-05** | **Pause** immediately stops and releases `AudioRecord`, stops the microphone FGS, clears buffers, and removes the ongoing notification (even if a dictionary lookup is pending). **Stop** releases `AudioRecord` and removes the ongoing notification; Android's microphone privacy indicator clears. | Physical-device test + instrumented lifecycle test |
 | **PAC-06** | Rejected multi-word speech and noise produce zero outbound network requests and zero `SessionWord` database rows. | Unit + corpus test |
 | **PAC-07** | Release builds contain no analytics/crash/ad SDKs and emit no transcript text in `logcat`. | Dependency tree audit + `logcat` check |
 | **PAC-08** | Model asset manifests include verified license, version, official source URL, and SHA-256 checksum; corrupted assets fail verification cleanly without loading. | Unit test on `ModelAssetManager` + PR audit |
 | **PAC-09** | Cleartext HTTP traffic is disabled (`usesCleartextTraffic="false"`). | Merged manifest + network security config check |
+| **PAC-10** | With `POST_NOTIFICATIONS` denied on Android 13+, the app discloses reduced behavior pre-session, never claims screen-off result notifications are delivered, saves recognized results locally for next app open, and leaves the active FGS visible/stoppable in system Task Manager. | Physical-device test (API 33+) |

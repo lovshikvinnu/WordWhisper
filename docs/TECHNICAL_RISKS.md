@@ -15,7 +15,7 @@
 | ID | Risk Title | Prob. | Impact | Severity | Early Gate |
 |---|---|---|---|---|---|
 | **RISK-01** | Android 14/15/16 background microphone & FGS restrictions | High | Critical | **Critical** | M1 / M2 |
-| **RISK-02** | Offline STT accuracy on rare literary words, accents & noise | High | High | **Critical** | M2 |
+| **RISK-02** | Offline STT accuracy & ambient/false-trigger limits (no speaker ID, rare words, TV, nearby speakers) | High | High | **Critical** | M2 |
 | **RISK-03** | Continuous-session battery drain & thermal load | Medium–High | High | **High** | M2 / M5 |
 | **RISK-04** | OEM aggressive background process killing / Doze stalling | High | High | **High** | M2 / M5 |
 | **RISK-05** | `dictionaryapi.dev` downtime, rate limits, 404 gaps & schema drift | Medium–High | Medium–High | **High** | M3 |
@@ -33,16 +33,16 @@
 ## Detailed Risk Analysis & Mitigation Plans
 
 ### RISK-01 — Android Background Microphone & FGS Restrictions
-- **Description:** Android 13–16 enforce strict while-in-use rules for `RECORD_AUDIO` and `foregroundServiceType="microphone"`: cannot start from background or `BOOT_COMPLETED`; Android 15 tightens `SYSTEM_ALERT_WINDOW` exemptions (does not bypass while-in-use mic rules anyway); `POST_NOTIFICATIONS` denial hides the drawer notification; FGS Task Manager lets users kill the process; stopping FGS on `PAUSED` can prevent background resume via notification action.
-- **Validation Plan:** Verify manifest, `startForeground()`, `PAUSED` semantics (ADR-014), notification actions, Task Manager termination, and permission revocation on a physical Android 14/15/16 device during M1 and M2.
-- **Mitigation:** Always start sessions from a visible Activity; declare `FOREGROUND_SERVICE_MICROPHONE`; never register `BOOT_COMPLETED`; prefer keeping FGS alive with `AudioRecord` fully stopped on `PAUSED` (if verified safe on Android 14+); use `START_NOT_STICKY` so killed sessions never silently restart capture.
-- **Fallback:** If Android/OEM prevents resuming from notification while paused/backgrounded, update the Pause notification to open WordWhisper foreground on tap for one-tap Resume.
+- **Description:** Android 13–16 enforce strict while-in-use rules for `RECORD_AUDIO` and `foregroundServiceType="microphone"`: cannot start from background or `BOOT_COMPLETED`; Android 15 tightens `SYSTEM_ALERT_WINDOW` exemptions (does not bypass while-in-use mic rules anyway); `POST_NOTIFICATIONS` denial hides the drawer notification and disables screen-off result notifications (service remains discoverable in FGS Task Manager); stopping FGS on `PAUSED` prevents background notification-action resume.
+- **Validation Plan:** Verify manifest, `startForeground()`, Stop-FGS-on-Pause / foreground-only Resume (ADR-014), `POST_NOTIFICATIONS` granted vs. denied behavior, Task Manager termination, and permission revocation on a physical Android 14/15/16 device during M1 and M2. *(Screen-off continuous capture remains unverified until executed on target hardware.)*
+- **Mitigation:** Always start/resume sessions from a visible Activity; declare `FOREGROUND_SERVICE_MICROPHONE`; never register `BOOT_COMPLETED`; on Pause stop/release `AudioRecord`, stop the microphone FGS, and persist `PAUSED` (ADR-014); disclose `POST_NOTIFICATIONS`-denied reduced behavior pre-session; use `START_NOT_STICKY` so killed sessions never silently restart capture.
+- **Fallback:** Keep any idle-microphone-FGS alternative strictly as an unapproved experiment requiring separate platform evidence and ADR approval.
 
-### RISK-02 — Offline STT Accuracy on Rare Literary Words, Accents & Noise
-- **Description:** The core use case is speaking **unfamiliar** words — often rare, multi-syllable, Latin/Greek-derived, or hesitantly pronounced — in real rooms (fan noise, TV, page turns) across diverse English accents (e.g., Indian, UK, US). Compact offline models have smaller vocabularies/capacity than cloud LLMs.
-- **Validation Plan:** M2 benchmark harness testing both `sherpa-onnx` and `Vosk` on a curated corpus of common + rare literary words + accents + room noise + negative phrases before locking ADR-003.
-- **Mitigation:** Test larger quantized offline models (triggered only by VAD, so real-time streaming overhead is avoided); evaluate regional/accent-appropriate models; tune pre-roll/post-roll so first/last syllables aren't clipped; avoid silent autocorrection; provide fast manual search/correction UX.
-- **Fallback:** If small models miss too many rare words, evaluate slightly larger quantized ONNX models or offer downloadable model tiers (still free/local/verified by checksum).
+### RISK-02 — Offline STT Accuracy, Ambient Speech & False-Trigger Limits
+- **Description:** The core use case is speaking **unfamiliar** words — often rare, multi-syllable, or hesitantly pronounced — across diverse English accents in real rooms. Critically, **MVP does not verify speaker identity**: television/audio playback, nearby conversation, sentence fragments, or another person speaking an isolated word can produce a single-token transcription and trigger false lookups. Compact offline models cannot guarantee perfect intent detection.
+- **Validation Plan:** M2 benchmark harness testing both `sherpa-onnx` and `Vosk` on common + rare literary words + accents **plus negative controls**: isolated words spoken by another person, ordinary sentences and fragments, TV/audio playback, nearby conversation, silence/environmental noise, and accidental speech.
+- **Mitigation:** Conservative multi-gate acceptance policy (VAD segmentation, duration & endpoint stability, single lexical token, meaningful model-provided confidence where available, duplicate suppression); never use dictionary membership to silently autocorrect or validate recognition; fast manual search/correction UX.
+- **Fallback:** If small models miss too many rare words, evaluate larger quantized ONNX models or checksum-verified optional local model tiers; disclose residual ambient-trigger limitations honestly to users.
 
 ### RISK-03 — Continuous-Session Battery Drain & Thermal Load
 - **Description:** Keeping the microphone HAL, audio thread, and neural VAD/STT active for 30–60+ minutes with the screen off can cause significant battery drain and device warmth.
@@ -88,8 +88,8 @@
 
 ### RISK-10 — Privacy / Audio Lifecycle Regression
 - **Description:** A subtle coroutine cancellation bug, exception path, or `START_STICKY` default could leave `AudioRecord` active after Pause/Stop, crash with unclosed resources, or log sensitive transcripts.
-- **Validation Plan:** Unit tests for state transitions/cancellation, instrumented tests checking resource release, `logcat` audit on release builds, packet capture, and `adb shell` storage check (`PAC-01`–`PAC-09`).
-- **Mitigation:** Centralize capture strictly in one service class with `try/finally` resource cleanup; enforce `START_NOT_STICKY`; disable transcript logging in release builds; require PR diff checklist verification.
+- **Validation Plan:** Unit tests for state transitions/cancellation, non-blocking Pause/Stop under simulated hanging HTTP request, instrumented tests checking resource release, `logcat` audit on release builds, packet capture, and `adb shell` storage check (`PAC-01`–`PAC-10`).
+- **Mitigation:** Centralize capture strictly in `ReadingSessionService` with `try/finally` resource cleanup; decouple dictionary networking into the Session Coordinator scope so pending HTTP calls cannot block Pause/Stop; enforce `START_NOT_STICKY`; disable transcript logging in release builds; require PR diff checklist verification.
 - **Fallback:** Immediate release blocker — no milestone passes Gate G5/G6 with an open `PAC-*` failure.
 
 ### RISK-11 — Lock-Screen Privacy Hiding Meanings

@@ -1,10 +1,11 @@
 # WordWhisper — System Architecture
 
-**Status:** Phase 0 — Architecture & Planning (documentation only; awaiting review and approval)  
-**Version:** 1.1 (Phase 0 expanded specification)  
+**Status:** Phase 0 — Architecture & Planning (documentation only; awaiting G0 review and approval)  
+**Version:** 1.2 (Phase 0 revision addressing PR #1 review)  
 **System Architect:** ChatGPT  
-**Implementation Planning Engineer:** Antigravity  
-**Baseline preserved:** [`docs/architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md`](architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md) (v1.0, untouched)
+**Implementation Engineer:** Antigravity  
+**Canonical path:** Flat `docs/*.md` is the authoritative current documentation set.  
+**Historical baseline (non-authoritative, untouched):** [`docs/architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md`](architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md) (v1.0)
 
 > **Important:** This document defines logical architecture, boundaries, lifecycles, and contracts only. It does **not** authorize application code, Gradle setup, or manifest edits. Class/interface sketches below are illustrative design contracts, not committed source code.
 
@@ -38,38 +39,40 @@
 |                         Android Application                           |
 |                                                                       |
 |  +-----------------------+    +------------------------------------+  |
-|  |   Jetpack Compose UI  |    |   Result & Service Notifications   |  |
-|  | (Session, Notebook,   |    |  - Ongoing Mic Session Channel     |  |
-|  |  Detail, Settings)    |    |  - Word Result Channel (separate)  |  |
+|  |   Jetpack Compose UI  |    |   Presentation Routers & Surfaces  |  |
+|  | (Session, Notebook,   |    |  - Floating Card Overlay (optional)|  |
+|  |  Detail, Settings)    |    |  - Word Result Notification        |  |
 |  +-----------+-----------+    +------------------+-----------------+  |
-|              |                                   |                    |
-|              |   +-------------------------------+                    |
-|              |   |    +--------------------------+                    |
-|              v   v    v                                               |
-|  +---------------------------------+   +---------------------------+  |
-|  |        Session Controller       |<->|   Floating Card Overlay   |  |
-|  |  (Single Source of Truth State) |   | (Optional, screen-on only,|  |
-|  +---------------+-----------------+   |  30s independent timer)   |  |
-|                  |                     +---------------------------+  |
-|                  v                                                    |
-|  +-----------------------------------------------------------------+  |
-|  |        Reading Session Service (microphone Foreground Service)  |  |
-|  |  - Lifecycle owner for capture, VAD/STT, wake/display observers |  |
-|  +---------------+-------------------------------------------------+  |
+|              |                                   ^                    |
+|              v                                   |                    |
+|  +-----------------------------------------------+-----------------+  |
+|  |              Application / Session Coordinator                  |  |
+|  |  - Single source of truth for session state                     |  |
+|  |  - Consumes validated recognition events (decoupled from FGS)   |  |
+|  |  - Orchestrates dictionary lookup (async, non-blocking)         |  |
+|  |  - Coordinates persistence (cache / saved / session history)    |  |
+|  |  - Dispatches results to Presentation Layer                     |  |
+|  +-------+-----------------------------------------------+---------+  |
+|          | (start/pause/stop commands +                  |            |
+|          |  validated recognition events)                v            |
+|          v                                  [Dictionary Repository]   |
+|  +-------------------------------+             /              \       |
+|  |  Reading Session Service      |   [Dict. Cache]  [DictionaryProvider]
+|  |  (microphone Foreground Svc)  |    (Room)        (e.g., HTTPS API) |
+|  |  - Owns AudioRecord lifecycle |       \                    /       |
+|  |  - Handles capture interrupts |        v                  v        |
+|  |  - Cleans up mic/buffers      |   [Saved Vocab]   [Session History]|
+|  |  - Ongoing FGS notice ONLY    |         (Logical Room Stores)      |
+|  |  - NO networking; NO UI logic |                                    |
+|  +---------------+---------------+                                    |
 |                  |                                                    |
 |                  v                                                    |
 |  [AudioInputSource] -> [VAD] -> [Utterance Segmenter] -> [Offline STT]|
 |                                                               |       |
 |                                                               v       |
 |  [Word Normalizer & Validator] -> [Confidence Filter] -> [Dedup Gate] |
-|                                                               |       |
-|                                                               v       |
-|                     [Dictionary Repository]                           |
-|                       /                 \                             |
-|            [Room Cache / Saved]    [DictionaryProvider Interface]     |
-|                       \                 /    (e.g., dictionaryapi.dev)|
-|                        v               v                              |
-|                     [Word Repository / Room SQLite]                   |
+|                 (emits validated recognition event upward;            |
+|                  NEVER initiates network requests directly)           |
 +-----------------------------------------------------------------------+
 ```
 
@@ -100,10 +103,13 @@ Dependencies point **inward** toward domain models and interfaces. Pure domain l
 | `feature/session` | Session Compose screens, ViewModel, Start/Pause/Resume/Stop use cases, in-app active-mic indicator. | Never hold `AudioRecord` or STT engine instances directly. |
 | `feature/vocabulary` | Notebook list, search, word detail, manual lookup/correction UI. | Never bypass repository layer to call HTTP client directly. |
 | `audio` | `AudioInputSource` interface + Android `AudioRecord` implementation, `AudioRecordingCallback` silencing monitor, buffer lifecycle. | Never persist raw PCM to disk or pass buffers to networking layer. |
-| `recognition` | `VoiceActivityDetector`, `UtteranceSegmenter`, `SpeechRecognizer`, `ModelAssetManager`, word normalization/validation, confidence & duplicate filters. | Must not fabricate confidence scores or trigger UI/HTTP directly. |
-| `dictionary` | `DictionaryProvider` interface, provider adapter(s), `DictionaryRepository` cache-first orchestrator, `WordRepository`. | Never fabricate definitions; never cache errors as valid meanings. |
-| `service` | Dedicated microphone `ForegroundService`, notification channel registration, ongoing notification actions, display on/off receiver, audio-focus/contention hooks. | Never start from `BOOT_COMPLETED` or unauthorized background triggers. |
+| `recognition` | `VoiceActivityDetector`, `UtteranceSegmenter`, `SpeechRecognizer`, `ModelAssetManager`, word normalization/validation, confidence & duplicate filters. Emits validated recognition events. | **Never** initiates network requests, **never** uses dictionary membership to autocorrect/validate speech, **never** fabricates confidence scores, **never** triggers UI directly. |
+| `dictionary` | `DictionaryProvider` interface, provider adapter(s), `DictionaryRepository` cache-first orchestrator, `SavedVocabularyRepository`, `SessionHistoryRepository`. | Never fabricate definitions; never cache errors as valid meanings; never couple cache lifecycle to session history deletion. |
+| `service` | Dedicated microphone `ForegroundService` (`ReadingSessionService`): owns `AudioRecord` lifecycle, capture interruption handling (`AudioRecordingCallback`), microphone/buffer cleanup, and ongoing FGS notification (with Pause/Stop actions). | **Must not** perform dictionary networking, **must not** own presentation logic (floating card or word-result notifications), **must not** start from `BOOT_COMPLETED` or unauthorized background triggers. |
+| `coordinator` *(Application / Session Coordinator)* | Single source of truth for session state; consumes validated recognition events from recognition pipeline; orchestrates async dictionary lookups on a decoupled coroutine scope; coordinates cache/saved/history persistence; dispatches results to presentation layer. | Must **never** block Pause/Stop or audio resource cleanup on a pending network request. |
 | `overlay` | Optional `TYPE_APPLICATION_OVERLAY` floating card controller, 30s countdown coroutine, dismiss gesture, screen-off teardown. | Never own session state, never wake display, never block touch outside card bounds. |
+
+> **Non-blocking teardown invariant:** Dictionary lookup jobs execute on an application/coordinator coroutine scope completely decoupled from the microphone foreground service's audio capture loop. A slow, hung, or retrying HTTPS request can **never** delay `AudioRecord.stop()`, buffer disposal, FGS shutdown, or the `PAUSED`/`STOPPED` state transition.
 
 > **Module structure note:** Package boundaries above are mandatory. A **single Gradle module** is recommended initially for simplicity unless M1 planning proves multi-module builds are justified (avoids premature build complexity).
 
@@ -119,9 +125,26 @@ Microphone (AudioRecord, 16 kHz mono PCM — exact format confirmed during engin
    -> [4] Word Validation (trim, normalize, single lexical token check, alpha/hyphen rules)
    -> [5] Confidence / Quality Filtering (configurable thresholds, no fabricated scores)
    -> [6] Duplicate Filtering (configurable cooldown per normalized word)
-   -> [7] Dictionary Lookup (cache-first -> replaceable DictionaryProvider -> Room persist)
-   -> [8] Silent Result Dispatch (overlay card if screen on + permitted, else notification)
+   -> [7] Validated Recognition Event -> Session Coordinator (decoupled from mic FGS)
+   -> [8] Dictionary Lookup (cache-first -> replaceable DictionaryProvider -> cache persist)
+   -> [9] Silent Result Dispatch (overlay if screen on + permitted; notification if permitted; else local save only)
 ```
+
+### Explicit Recognition & Intent Limitations
+
+- **No speaker identity verification:** MVP does not perform voiceprint matching or speaker diarization. It cannot distinguish the user's voice from another nearby speaker.
+- **No guarantee of perfect intent detection:** Ambient television/audio playback, nearby conversation, ordinary sentences, or sentence fragments may produce a single-token transcription and trigger a false lookup.
+- **Single-token output ≠ user intent:** Transcribing exactly one lexical token is a conservative heuristic, not proof that the user intentionally spoke an isolated unfamiliar word.
+- **No dictionary-based autocorrection or validation:** Dictionary membership must **never** be used to silently rewrite an ambiguous transcript or prove that a recognition result matched what was actually spoken.
+
+### Conservative Acceptance Policy
+
+An utterance produces a validated recognition event **only** when **all** applicable gates pass:
+1. **VAD segmentation:** Speech probability crosses configurable `vadSpeechThreshold`.
+2. **Utterance duration & endpoint stability:** Segment length falls within `[minSpeechDurationMs, maxUtteranceDurationMs]` and concludes with stable trailing silence (`minSilenceDurationMs`) — abrupt cut-offs or runaway continuous speech are dropped.
+3. **Exactly one lexical token:** Normalized output (trimmed whitespace, harmless outer punctuation stripped) contains strictly `1` lexical token.
+4. **Model-provided quality signal (when available and meaningful):** Passes configurable `minWordConfidence` **only** when the chosen engine/model exposes meaningful confidence metadata. Otherwise `confidence` is `null` and never fabricated.
+5. **Duplicate suppression:** Same `normalizedWord` has not been accepted within configurable `duplicateCooldownMs`.
 
 ### Detailed Stage Specifications
 
@@ -185,11 +208,17 @@ Microphone (AudioRecord, 16 kHz mono PCM — exact format confirmed during engin
 Before locking the STT engine, model, and thresholds, evaluate on physical target hardware across:
 1. **Difficult vocabulary:** rare literary words, Latin/Greek roots, multi-syllable words, proper nouns (if expected).
 2. **Accents & pronunciation variation:** non-native accents, regional English variants (e.g., Indian, US, UK), hesitant or first-attempt pronunciation of unfamiliar words.
-3. **Background noise:** quiet room, ceiling/desk fan, distant TV/conversation, page-turning rustle.
+3. **Negative controls (false-trigger evaluation):**
+   - Isolated English words spoken by **another person** (no speaker ID verification)
+   - Ordinary **sentences and sentence fragments**
+   - **Television / audio playback** (podcasts, videos, audiobooks)
+   - **Nearby conversation**
+   - **Silence and environmental noise** (ceiling/desk fan, page-turning rustle, room hum)
+   - **Accidental speech** (coughs, throat clearing, filler words, soft self-talk)
 4. **Latency:** end-of-utterance → final transcript → cached result displayed / online result displayed.
 5. **Memory & storage:** model file size, APK impact, peak RAM / PSS during active session.
 6. **Battery & thermals:** % battery drain over 30-min and 60-min screen-off sessions, CPU utilization, temperature delta.
-7. **False-trigger rate:** spurious lookups per hour during silence, ambient noise, and normal room speech.
+7. **False-trigger rate:** spurious lookups per hour across the negative-control scenarios above.
 
 ---
 
@@ -244,40 +273,26 @@ sealed interface ProviderResult {
 
 ## 7. Logical Data Model & Persistence (Room / SQLite)
 
-### Core Logical Entities
+WordWhisper separates vocabulary persistence into **three logically distinct data concepts** so user actions never cause surprising cross-deletion. A `ReadingSession` record **never owns** reusable dictionary payloads.
 
-1. **`VocabularyEntry`**
-   - `id`: primary key
-   - `normalizedWord`: unique indexed canonical lookup key
-   - `displayWord`: display-ready word string
-   - `phoneticText`: nullable pronunciation string (no audio file stored)
-   - `meanings`: structured meanings (part of speech, definitions, examples, synonyms, antonyms)
-   - `sourceProvider`: e.g., `dictionaryapi.dev`
-   - `sourceUrl`: nullable attribution URL (e.g., Wiktionary URL)
-   - `fetchedAt`: epoch millis of successful remote fetch
-   - `createdAt`, `updatedAt`: epoch millis
-   - `isSaved`: boolean (supports distinguishing auto-cached vs. explicitly bookmarked words if desired later)
+### Three Logical Data Concepts
 
-2. **`ReadingSession`**
-   - `id`: primary key
-   - `startedAt`: epoch millis
-   - `endedAt`: nullable epoch millis
-   - `finalState`: terminal/current session state string
-   - `activeDurationMs`: accumulated listening duration (excluding `PAUSED`)
-   - `wordsAcceptedCount`: integer count
+| Concept | Purpose / Ownership | Primary Fields (Logical) |
+|---|---|---|
+| **1. Dictionary Cache** (`DictionaryCacheEntry`) | Reusable definitions fetched from a dictionary provider, shared across lookups and sessions. | `normalizedWord` (unique key), `displayWord`, `phoneticText`, structured `meanings`, `sourceProvider`, `sourceUrl`, `fetchedAt`, `updatedAt`. |
+| **2. Saved Vocabulary** (`SavedVocabularyItem`) | Words explicitly saved/bookmarked by the user for offline review. Retains access to its definition even if the reusable cache is cleared. | `id`, `normalizedWord` (unique key), `displayWord`, definition reference/snapshot (physical representation deferred per ADR-013), `savedAt`, optional user note. |
+| **3. Session History** (`ReadingSession` + `SessionWord`) | Per-session recognition and lookup log tied to a specific reading session. Never owns reusable dictionary definitions. | `ReadingSession`: `id`, `startedAt`, `endedAt`, `finalState`, `activeDurationMs`, `wordsAcceptedCount`. `SessionWord`: `id`, `sessionId`, `recognizedText`, `normalizedWord`, `lookupStatus` (`CACHED`, `FETCHED`, `NOT_FOUND`, `OFFLINE`, `ERROR`), `recognitionModelId`, `confidence` (nullable), `recognizedAt`. |
 
-3. **`SessionWord`**
-   - `id`: primary key
-   - `sessionId`: foreign key → `ReadingSession.id`
-   - `vocabularyEntryId`: nullable foreign key → `VocabularyEntry.id` (`null` if lookup failed / not found / offline)
-   - `recognizedText`: normalized/raw accepted text
-   - `lookupStatus`: enum (`CACHED`, `FETCHED`, `NOT_FOUND`, `OFFLINE`, `ERROR`)
-   - `recognitionModelId`: model identifier for diagnostic traceability
-   - `confidence`: nullable float (never fabricated)
-   - `recognizedAt`: epoch millis
+### Independent Deletion Semantics (Required Invariants)
 
-### Open Schema Decision (See ADR-013)
-- **Normalized child tables** (`MeaningEntity`, `DefinitionEntity`) vs. **versioned JSON column** inside `VocabularyEntry`. Both require explicit Room migrations from schema v1, foreign-key integrity, and no raw audio storage. Recommendation to be finalized during M1 planning.
+| User Action | Dictionary Cache | Saved Vocabulary | Session History |
+|---|---|---|---|
+| **Clear dictionary cache** | Cleared (cached-only entries removed; definitions backing saved vocabulary preserved or snapshotted) | **Unchanged** — saved words remain viewable offline | **Unchanged** (future opens of a past `SessionWord` may show cached/saved meaning if still present, or prompt lookup/retry if evicted) |
+| **Delete a saved word** | **Unchanged** (remains reusable if still cached, or eligible for later cache cleanup) | Targeted word removed | **Unchanged** — past session logs remain intact |
+| **Delete session history** (single session or all) | **Unchanged** — reusable definitions remain cached offline | **Unchanged** | Targeted session(s) and `SessionWord` rows removed |
+
+### Open Physical Schema Decision (See ADR-013 — Proposed)
+- Exact Room table design remains deferred to M1/M3 planning: normalized child tables (`MeaningEntity`, `DefinitionEntity`) vs. versioned structured JSON payload, and whether `SavedVocabularyItem` snapshots its definition or uses a protected `isPinned`/`isSaved` flag on shared definition rows. Regardless of physical representation, **the three deletion invariants above are mandatory**, explicit Room migrations start at v1, and no raw audio is stored.
 
 ---
 
@@ -292,15 +307,21 @@ sealed interface ProviderResult {
    | (reset)                        startForeground() +        |
    |                                AudioRecord started        v
 STOPPED <----- STOPPING <--------------------------------- LISTENING
-   ^             ^  ^                                        |   ^
-   |             |  |              Pause (stop mic capture)  v   | Resume*
-   |             |  +------------------------------------- PAUSED
+   ^             ^  ^                                        |
+   |             |  |      Pause: stop/release AudioRecord,  v
+   |             |  |      STOP mic FGS, persist PAUSED    PAUSED
+   |             |  +----------------------------------------+
+   |             |                                           |
+   |             |  Resume (visible Activity +               |
+   |             |   RECORD_AUDIO -> new mic FGS)            v
+   |             |                                        STARTING
    |             |
    +--- Error/Stop ---- ERROR <----- (permission revoked, FGS rejected,
                                       mic silenced/unavailable, fatal ASR err)
 ```
 
-*\*Resume semantics from background/screen-off notification are flagged in [`PRODUCT_REQUIREMENTS.md`](PRODUCT_REQUIREMENTS.md) PQ-02 and [`TECHNICAL_RISKS.md`](TECHNICAL_RISKS.md) RISK-01.*
+- **MVP Pause/Resume rule (ADR-014 proposed):** **Pause** immediately stops and releases `AudioRecord`, clears audio buffers, **stops the microphone foreground service** (removing its ongoing notification), and persists the session state as `PAUSED`. **Resume** requires opening WordWhisper visibly in the foreground and starting a fresh valid microphone FGS (`PAUSED → STARTING → LISTENING`). Do **not** assume a notification action can restart microphone capture from the background. Any idle-microphone-FGS alternative is strictly an unapproved future experiment requiring platform evidence and a separate ADR revision.
+- **Non-blocking Pause/Stop:** Pending dictionary network lookups run on the Session Coordinator scope and can **never** block stopping `AudioRecord`, disposing buffers, or stopping the foreground service.
 
 ### Android Foreground-Service Rules (Android 13 / 14 / 15 / 16)
 
@@ -315,12 +336,17 @@ STOPPED <----- STOPPING <--------------------------------- LISTENING
 2. **While-in-use start constraint:** `RECORD_AUDIO` is a while-in-use permission. On Android 14+ (API 34+), launching a `microphone` FGS from the background throws `SecurityException` / `ForegroundServiceStartNotAllowedException` — even generic background-start exemptions (like holding `SYSTEM_ALERT_WINDOW` alone; note Android 15 further tightens `SYSTEM_ALERT_WINDOW` exemptions to require an active visible overlay window) **do not** override while-in-use microphone rules.
 3. **No boot-time start:** Android 14+ strictly forbids launching a `microphone` FGS from `BOOT_COMPLETED`. WordWhisper never registers a boot auto-start receiver.
 4. **Prompt `startForeground()`:** Called immediately upon service start with a clear ongoing notification on a dedicated low-importance (silent) channel exposing **Pause** and **Stop** actions.
-5. **Android 13+ `POST_NOTIFICATIONS` & Task Manager:** A user denying `POST_NOTIFICATIONS` does not technically block `startForeground()`, but hides the drawer notification; Android exposes the running FGS in the system **Task Manager**, where stopping the app terminates the process. WordWhisper must handle this gracefully and encourage granting notification permission so the user always sees session status and screen-off word results.
-6. **Screen-off continuation:** Once validly started from a visible activity with granted `RECORD_AUDIO`, Android permits the `microphone` FGS to keep capturing when the user turns the display off or switches apps, subject to OS privacy toggles, concurrent capture priority, and OEM battery managers.
+5. **Android 13+ `POST_NOTIFICATIONS` & Task Manager distinction:**
+   - **FGS notification requirement:** Android still requires the service to call `startForeground()` with a valid ongoing notification object even if `POST_NOTIFICATIONS` is denied.
+   - **Drawer visibility:** When `POST_NOTIFICATIONS` is denied on Android 13+, the ongoing notification is **not shown** in the notification drawer.
+   - **Task Manager visibility:** The active foreground service remains visible and stoppable inside Android's system FGS Task Manager.
+   - **Word-result notification availability:** Word-result notifications are **not delivered** when `POST_NOTIFICATIONS` is denied; do **not** claim screen-off result notifications work under denial.
+   - **Fallback & pre-session disclosure:** Explain this reduced experience before session start. Save results locally (session history / dictionary cache) so the user can view them when next opening the app (screen-on overlay remains independent if separately granted).
+6. **Screen-off continuation:** Once validly started from a visible activity with granted `RECORD_AUDIO`, Android permits the `microphone` FGS to keep capturing when the user turns the display off or switches apps, subject to OS privacy toggles, concurrent capture priority, and OEM battery managers. *(Unverified on target hardware until M2 physical-device tests.)*
 7. **Concurrent capture & microphone privacy toggle:** Register `AudioRecordingCallback` to detect `isClientSilenced()`. Stop presenting `LISTENING` if Android mutes the stream or revokes permission.
 8. **Pause & Stop guarantees:**
-   - **Pause** synchronously stops `AudioRecord` capture (zero audio frames read) and resets in-flight VAD/segmenter buffers.
-   - **Stop** is idempotent, stops `AudioRecord`, releases native VAD/STT handles, cancels pending lookup/card jobs, updates `ReadingSession.endedAt`, calls `stopForeground(STOP_FOREGROUND_REMOVE)`, and stops the service.
+   - **Pause** synchronously stops and releases `AudioRecord` (zero audio frames read), clears in-flight VAD/segmenter buffers, calls `stopForeground(STOP_FOREGROUND_REMOVE)`, stops the microphone FGS, and persists the session as `PAUSED`. It is never blocked by pending network calls.
+   - **Stop** is idempotent, stops and releases `AudioRecord` and native VAD/STT handles, updates session completion metadata, calls `stopForeground(STOP_FOREGROUND_REMOVE)`, and stops the service. Pending coordinator lookup jobs are cancelled or safely detached without delaying mic teardown.
 9. **Process death:** Use `START_NOT_STICKY` (or explicit recovery state — never `START_STICKY` auto-restarting the microphone). After process kill, surface the interrupted session on next app launch and require explicit user tap to start a new session.
 10. **Wake lock policy:** Do **not** hold a `PARTIAL_WAKE_LOCK` by default. Add only if physical-device testing proves screen-off CPU sleep breaks continuous capture, with documented battery measurements and architect approval (ADR-016).
 
@@ -328,12 +354,14 @@ STOPPED <----- STOPPING <--------------------------------- LISTENING
 
 ## 9. Result Presentation Architecture
 
-| Screen State | Overlay Permission | Presentation Surface | Duration / Behavior |
-|---|---|---|---|
-| Screen ON (app visible) | Either | In-app result card (plus optional overlay decision) | 30s auto-dismiss; immediate manual dismiss; session unaffected |
-| Screen ON (another app visible) | Granted | Floating card (`TYPE_APPLICATION_OVERLAY`) | 30s auto-dismiss; immediate manual dismiss; non-blocking touches outside card; session unaffected |
-| Screen ON (another app visible) | Denied | Word-result notification (separate channel) + saved in app | Silent notification; user can tap to open Word Detail |
-| Screen OFF | Either | Discreet word-result notification **without waking display** | Uses `NotificationCompat.VISIBILITY_PRIVATE` by default or user-selectable lock-screen preference; never uses `FULL_SCREEN_INTENT` or `ACQUIRE_CAUSES_WAKEUP` |
+| Screen State | Overlay Permission | Notification Permission (`POST_NOTIFICATIONS`, API 33+) | Presentation Surface | Duration / Behavior |
+|---|---|---|---|---|
+| Screen ON (app visible) | Either | Either | In-app result card | 30s auto-dismiss; immediate manual dismiss; session unaffected |
+| Screen ON (another app visible) | Granted | Either | Floating card (`TYPE_APPLICATION_OVERLAY`) | 30s auto-dismiss; immediate manual dismiss; non-blocking touches outside card; session unaffected |
+| Screen ON (another app visible) | Denied | Granted (or API < 33) | Word-result notification (separate channel) + saved locally | Silent notification; tap opens Word Detail |
+| Screen ON (another app visible) | Denied | Denied (API 33+) | **No notification / no overlay** — saved locally only | Visible when user next opens app |
+| Screen OFF | Either | Granted (or API < 33) | Discreet word-result notification **without waking display** | `NotificationCompat.VISIBILITY_PRIVATE` default (or user-selected lock-screen setting); never uses `FULL_SCREEN_INTENT` or wake flags |
+| Screen OFF | Either | Denied (API 33+) | **No screen-off notification** — saved locally only | Displayed when user next opens app; pre-session notice discloses this limitation |
 
 - **Channel separation:**
   1. `reading_session_ongoing`: Ongoing microphone FGS indicator with Pause/Stop actions (silent, low importance).
@@ -347,7 +375,7 @@ STOPPED <----- STOPPING <--------------------------------- LISTENING
 
 | Condition | Layer Detected | State Transition | User-Facing Behavior | Recovery |
 |---|---|---|---|---|
-| `RECORD_AUDIO` denied | UI / SessionController | Stay `IDLE` | Rationale message + Settings shortcut if permanently denied | User grants permission |
+| `RECORD_AUDIO` denied | UI / SessionCoordinator | Stay `IDLE` | Rationale message + Settings shortcut if permanently denied | User grants permission |
 | `RECORD_AUDIO` revoked mid-session | Service / `AudioRecord` | `LISTENING → ERROR` | Stop mic, clear ongoing FGS, notify user | User re-grants & restarts |
 | FGS start rejected (`SecurityException` / `ForegroundServiceStartNotAllowedException`) | Service launcher | `STARTING → ERROR` | Clear message explaining session must start from visible app | User retries from app |
 | Mic silenced (`isClientSilenced()`) or privacy toggle off | `AudioRecordingCallback` | `LISTENING → PAUSED` (or `ERROR`) | Honest status: "Microphone unavailable / paused" | Auto-inform when unsilenced or require manual resume (TBD) |
@@ -361,7 +389,7 @@ STOPPED <----- STOPPING <--------------------------------- LISTENING
 | Malformed JSON / HTTP 5xx | `dictionary` | Remain `LISTENING` | Honest error; never fabricate or cache invalid data | Manual retry |
 | Room write failure | `core/database` | Remain `LISTENING` (warn) or `ERROR` if fatal | Log locally (no PII/audio), show non-crashing warning | Retry / clear storage check |
 | Overlay permission revoked/denied | `overlay` | Remain `LISTENING` | Fallback cleanly to word-result notification | User may re-enable in Settings |
-| `POST_NOTIFICATIONS` denied | `service` | Remain `LISTENING` (if mic granted) | In-app banner warning that notification controls are hidden | User may enable in Settings |
+| `POST_NOTIFICATIONS` denied (API 33+) | `service` / permission check | Remain `LISTENING` (if mic granted) | Pre-session disclosure + in-app banner: drawer notice and screen-off word-result notifications are unavailable; active FGS remains in Task Manager; results saved locally for next app open | User may enable in Settings |
 
 ---
 
@@ -375,7 +403,7 @@ STOPPED <----- STOPPING <--------------------------------- LISTENING
 
 ## 12. Cross-References
 
-- Preserved v1.0 baseline: [`docs/architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md`](architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md)
+- Historical v1.0 baseline (non-authoritative, untouched): [`docs/architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md`](architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md)
 - Requirements: [`PRODUCT_REQUIREMENTS.md`](PRODUCT_REQUIREMENTS.md)
 - Technology comparison & `sherpa-onnx` vs. `Vosk`: [`TECHNOLOGY_STACK.md`](TECHNOLOGY_STACK.md)
 - ADRs: [`ARCHITECTURE_DECISIONS.md`](ARCHITECTURE_DECISIONS.md)

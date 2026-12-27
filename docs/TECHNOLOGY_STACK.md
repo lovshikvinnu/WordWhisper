@@ -68,12 +68,17 @@ Per ADR-003, **neither engine is locked yet**. Both must be evaluated against th
 
 ### Evaluation Protocol (Required in M2 Before Final Selection)
 
-1. Build a repeatable **evaluation corpus** of ~50–100+ English words including:
+1. Build a repeatable **evaluation corpus** of ~50–100+ English words plus **negative controls**:
    - Common reading words
    - Rare/literary multi-syllable words (e.g., *sesquipedalian, perspicacious, ephemeral, ubiquitous, obfuscate, dichotomy*)
    - Visually/phonetically confusable pairs (*affect/effect, eminent/imminent, elicit/illicit*)
-   - Optional short phrases/fillers (negative control — must be rejected or not flood)
-   - Silence, page turn, fan noise, and room chatter (false-trigger controls)
+   - **Negative controls (ambient/false-trigger testing — no claim of perfect intent detection):**
+     - Isolated words spoken by **another person** (MVP has no speaker identity verification)
+     - Ordinary **sentences and sentence fragments**
+     - **Television / audio playback** (movies, podcasts, audiobooks)
+     - **Nearby conversation**
+     - **Silence and environmental noise** (fan, page turns, ambient hum)
+     - **Accidental speech** (coughs, throat clearing, filler words, self-talk fragments)
 2. Test on the **user's physical Android phone** (and an additional device if available).
 3. Record for each candidate model:
    - Exact model name, version, official URL, license, SHA-256 checksum, file size, supported ABIs

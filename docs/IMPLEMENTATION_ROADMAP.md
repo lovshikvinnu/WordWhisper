@@ -2,7 +2,7 @@
 
 **Status:** Phase 0 — Architecture & Planning (documentation only; **M1 and all coding milestones have NOT started and are NOT approved**)
 
-> **Governance reminder:** Each coding milestone (M1–M6) requires its own planning PR and explicit ChatGPT approval before implementation begins. Do **not** skip ahead or treat this roadmap as permission to write code.
+> **Governance reminder:** **G0 approval authorizes M1 planning only — not application scaffolding, Gradle setup, manifest creation, or coding.** Every coding milestone (M1–M6) requires its own separate documentation-only planning PR and explicit ChatGPT approval of that exact PR and commit before implementation begins. No milestone receives blanket approval.
 
 ---
 
@@ -11,13 +11,16 @@
 ```text
 Phase 0 (Docs & Architecture)
    |
-   v [G0: Architect + Product Owner Approval]
+   v [G0: Architect + Product Owner Approval — authorizes M1 PLANNING ONLY]
+M1 Plan PR (docs-only) -> [G1: Explicit ChatGPT Approval of M1 Plan PR/commit]
+   |
+   v
 M1 (Android Foundation, Session State Machine & Storage Skeleton)
    |
-   v [G1: M1 Plan & Code Approval]
+   v [G2: Engine, Model & Threshold Selection Approval] (after M2 benchmark)
 M2 (On-Device Audio, VAD & STT Engine Benchmark: sherpa-onnx vs. Vosk)  <-- HIGHEST TECHNICAL RISK
    |
-   v [G2: Engine, Model & Threshold Selection Approval]
+   v
 M3 (Word Processing Pipeline & Replaceable Dictionary + Cache Layer)
    |
    v [G3: Dictionary Contract & Privacy Audit Approval]
@@ -49,40 +52,41 @@ M6 (Vocabulary Notebook UX Polish, Data Controls & MVP Release Prep)
   - Documentation-only PR against `main`.
 - **Dependencies:** Existing baseline documents on `main`.
 - **Exit Criteria:**
-  - All 8 documents internally consistent and cross-referenced.
+  - All 8 canonical `docs/*.md` documents internally consistent and cross-referenced; `docs/architecture/` v1.0 baseline files preserved untouched and labeled historical/non-authoritative.
   - Zero application source code, Gradle scripts, or manifests added.
-  - All open questions, unverified assumptions, and contradictions flagged.
-  - ChatGPT explicitly reviews and approves Phase 0 PR (Gate **G0**).
+  - All open questions, unverified assumptions, and platform constraints flagged.
+  - ChatGPT and Product Owner explicitly approve Phase 0 PR (Gate **G0**), authorizing **M1 planning only**.
 
 ---
 
 ## M1 — Project Foundation, Session State Machine & Room Skeleton
 
-- **Goal:** Stand up the clean native Android skeleton, package boundaries, CI/build baseline, Room schema v1, and deterministic session state machine — **without** live STT or remote dictionary calls yet.
+- **Goal:** Stand up the clean native Android skeleton, package boundaries, CI/build baseline, Room schema v1 (honoring the three logical data concepts), and deterministic session state machine — **without** live STT or remote dictionary calls yet.
+- **Prerequisite:** Separate **M1 documentation-only planning PR** explicitly approved by ChatGPT (Gate **G1**). G0 alone does **not** authorize M1 scaffolding or coding.
 - **Implementation Stages:**
-  - **M1.1 — Planning & Version Pinning:** Resolve `minSdk`, `targetSdk`, `compileSdk`, AGP/Kotlin/Gradle/Compose/Room versions, ADR-011 (HTTP stack), ADR-012 (DI), ADR-013 (Room schema), `allowBackup` policy, and ADR-017 (docs path).
-  - **M1.2 — Project Scaffold & Package Boundaries:** Single-module Kotlin + Compose project matching logical packages from [`SYSTEM_ARCHITECTURE.md`](SYSTEM_ARCHITECTURE.md); cleartext HTTP disabled; zero prohibited permissions.
-  - **M1.3 — Core Domain Models & Session State Machine:** Implement `IDLE / STARTING / LISTENING / PAUSED / STOPPING / STOPPED / ERROR` state machine with idempotent transitions + unit tests.
-  - **M1.4 — Room Database v1 & Migrations:** `VocabularyEntry`, `ReadingSession`, `SessionWord`, DAOs, explicit migration tests.
-  - **M1.5 — Stub FGS Shell & Permission Onboarding UI:** Explicit mic-usage rationale UI, `RECORD_AUDIO` + `POST_NOTIFICATIONS` handling, ongoing notification channel (separate from result channel) with Pause/Stop actions (no real STT yet).
-- **Dependencies:** G0 approval.
-- **High-Risk Areas:** Android 14/15/16 `microphone` FGS declaration and `PAUSED` state semantics (ADR-014).
-- **Exit Criteria:** App builds cleanly; unit tests for state machine & Room migrations pass; starting/pausing/stopping stub FGS works on physical device without crashes; merged manifest passes PAC-01 & PAC-09.
+  - **M1.1 — Planning & Version Pinning (docs-only PR):** Resolve `minSdk`, `targetSdk`, `compileSdk`, AGP/Kotlin/Gradle/Compose/Room versions, ADR-011 (HTTP stack), ADR-012 (DI), ADR-013 (physical Room schema for cache/saved/history), and `allowBackup` policy.
+  - **M1.2 — Project Scaffold & Package Boundaries:** Single-module Kotlin + Compose project matching logical packages from [`SYSTEM_ARCHITECTURE.md`](SYSTEM_ARCHITECTURE.md) (keeping mic FGS isolated from networking/presentation); cleartext HTTP disabled; zero prohibited permissions.
+  - **M1.3 — Core Domain Models & Session State Machine:** Implement `IDLE / STARTING / LISTENING / PAUSED / STOPPING / STOPPED / ERROR` state machine with Stop-FGS-on-Pause / foreground-only Resume semantics (ADR-014) and idempotent transitions + unit tests.
+  - **M1.4 — Room Database v1 & Migrations:** Implement logical separation of dictionary cache, saved vocabulary, and session history (`ReadingSession` + `SessionWord`), independent deletion semantics, DAOs, and explicit migration tests.
+  - **M1.5 — Stub FGS Shell & Permission Onboarding UI:** Explicit mic-usage rationale UI, `RECORD_AUDIO` + `POST_NOTIFICATIONS` handling (with pre-session disclosure when notifications are denied), ongoing notification channel (separate from result channel) with Pause/Stop actions (no real STT yet).
+- **Dependencies:** G0 approval → M1 planning PR → **G1** explicit approval of M1 planning PR & commit.
+- **High-Risk Areas:** Android 14/15/16 `microphone` FGS declaration, Pause stops FGS & foreground-only Resume (ADR-014), and `POST_NOTIFICATIONS`-denied UX.
+- **Exit Criteria:** App builds cleanly; unit tests for state machine, independent deletion semantics & Room migrations pass; Pause stops stub FGS and Resume requires visible app; `POST_NOTIFICATIONS` denial discloses reduced behavior and shows FGS in Task Manager (stub check for PAC-10); merged manifest passes PAC-01 & PAC-09.
 
 ---
 
 ## M2 — Audio Capture, Local VAD & STT Benchmark (`sherpa-onnx` vs. `Vosk`)
 
-- **Goal:** Validate real-device screen-off microphone capture and benchmark `sherpa-onnx` vs. `Vosk` before committing to the production speech engine, model weights, or thresholds.
+- **Goal:** Validate real-device screen-off microphone capture and benchmark `sherpa-onnx` vs. `Vosk` (including ambient/negative controls) before committing to the production speech engine, model weights, or thresholds.
 - **Implementation Stages:**
-  - **M2.1 — Benchmark Plan & Test Corpus:** Define 50–100+ word English corpus (common, rare literary, confusable pairs, multi-word negatives, noise/silence).
-  - **M2.2 — `AudioInputSource` + `AudioRecordingCallback`:** PCM mono capture, silencing detection (`isClientSilenced()`), strict in-memory buffer disposal, hard stop on Pause/Stop.
-  - **M2.3 — Screen-Off Capture Spike:** Verify continuous capture after starting FGS visibly and turning the screen off on the user's physical phone (with **no** wake lock first — tests ADR-016).
-  - **M2.4 — Engine Evaluation Prototypes (isolated branch/harness):** Run `sherpa-onnx` (+ Silero VAD) and `Vosk` (+ endpointing/VAD) against the corpus and live noise/screen-off sessions.
-  - **M2.5 — Benchmark Report & ADR-003 Finalization:** Record accuracy, false-trigger rate, latency (p50/p95), RAM, APK/model size, battery drain (30/60 min), confidence score behavior, licenses, and SHA-256 checksums.
-- **Dependencies:** G1 approval; physical Android target device.
-- **High-Risk Areas:** **Highest technical risk in the project** — rare-word accuracy, accents, background noise false triggers, battery drain, RAM/APK size, and OEM screen-off killing.
-- **Exit Criteria:** Complete physical-device benchmark report committed; ChatGPT + Product Owner explicitly lock STT engine, VAD, model asset packaging, confidence config, and wake-lock decision (Gate **G2**).
+  - **M2.1 — Benchmark Plan & Test Corpus:** Define 50–100+ word English corpus (common, rare literary, confusable pairs) **plus negative controls**: isolated words from another speaker, ordinary sentences/fragments, TV/audio playback, nearby conversation, silence/environmental noise, and accidental speech.
+  - **M2.2 — `AudioInputSource` + `AudioRecordingCallback`:** PCM mono capture, silencing detection (`isClientSilenced()`), strict in-memory buffer disposal, synchronous stop/release on Pause/Stop.
+  - **M2.3 — Screen-Off Capture Spike:** Verify continuous capture after starting FGS visibly and turning the screen off on the user's physical phone (with **no** wake lock first — tests ADR-016). *(Explicitly unverified until executed on target hardware.)*
+  - **M2.4 — Engine Evaluation Prototypes (isolated branch/harness):** Run `sherpa-onnx` (+ Silero VAD) and `Vosk` (+ endpointing/VAD) against the word corpus, negative controls, and live noise/screen-off sessions.
+  - **M2.5 — Benchmark Report & ADR-003 Finalization:** Record accuracy, negative-control false-trigger rates (with no claim of perfect intent detection), latency (p50/p95), RAM, APK/model size, battery drain (30/60 min), confidence score behavior, licenses, and SHA-256 checksums.
+- **Dependencies:** M1 completion + physical Android target device (and M2 plan approval).
+- **High-Risk Areas:** **Highest technical risk in the project** — rare-word accuracy, accents, ambient/TV/other-speaker false triggers (no speaker ID verification), battery drain, RAM/APK size, and OEM screen-off killing.
+- **Exit Criteria:** Complete physical-device benchmark report committed (including negative controls); ChatGPT + Product Owner explicitly lock STT engine, VAD, model asset packaging, conservative acceptance thresholds, and wake-lock decision (Gate **G2**).
 
 ---
 
@@ -112,7 +116,7 @@ M6 (Vocabulary Notebook UX Polish, Data Controls & MVP Release Prep)
   - **M4.5 — Zero-TTS Audit:** Confirm no `TextToSpeech` APIs exist anywhere in the project.
 - **Dependencies:** G3 approval.
 - **High-Risk Areas:** Overlay lifecycle crashes inside a Service, Android 12+ `HIDE_OVERLAY_WINDOWS`, stale overlays on unlock, accidental display wakeups.
-- **Exit Criteria:** AC-10, AC-11, AC-13 verified on physical hardware across screen-on (in-app & over other apps), screen-off, overlay-denied, and notification-denied states.
+- **Exit Criteria:** AC-10, AC-11, AC-13, and PAC-10 verified on physical hardware across screen-on (in-app & over other apps), screen-off (`POST_NOTIFICATIONS` granted **and** denied — verifying local-save-only fallback when denied), and overlay-denied states.
 
 ---
 
@@ -126,7 +130,7 @@ M6 (Vocabulary Notebook UX Polish, Data Controls & MVP Release Prep)
   - **M5.4 — Accessibility & Edge-Case Audit:** Font scaling, contrast, touch targets, talkback labels, dark/light themes, airplane mode transitions.
 - **Dependencies:** G4 approval.
 - **High-Risk Areas:** **High platform risk** — OEM killing background FGS, thermal throttling, battery drain exceeding user tolerance, silent `AudioRecord` stalling.
-- **Exit Criteria:** AC-01 through AC-15 and all `PAC-*` criteria pass with recorded physical-device test report; no unresolved critical/high defects.
+- **Exit Criteria:** AC-01 through AC-15 and all `PAC-*` criteria (`PAC-01`–`PAC-10`) pass with recorded physical-device test report; Pause/Stop verified non-blocking under slow/hanging network requests; no unresolved critical/high defects.
 
 ---
 

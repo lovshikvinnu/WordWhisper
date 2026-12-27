@@ -63,13 +63,15 @@
 
 | Gate | Required Before | Approver |
 |---|---|---|
-| **G0 — Phase 0 Architecture Gate** | Starting M1 planning or any Gradle/project scaffolding | ChatGPT + Product Owner |
-| **G1 — M1 Foundation Gate** | Coding M1 skeleton/Room/state machine | ChatGPT |
+| **G0 — Phase 0 Architecture Gate** | **M1 documentation-only planning PR only** — G0 does **not** authorize application scaffolding, Gradle setup, manifest creation, or any coding | ChatGPT + Product Owner |
+| **G1 — M1 Plan Approval Gate** | Starting M1 application scaffolding/coding (requires separate M1 documentation-only planning PR & explicit approval of that exact PR/commit) | ChatGPT |
 | **G2 — M2 Speech Benchmark Gate** | Locking `sherpa-onnx` vs. `Vosk`, model weights, and thresholds | ChatGPT + Product Owner |
 | **G3 — M3 Dictionary Gate** | Integrating live dictionary provider and cache schema | ChatGPT |
 | **G4 — M4 Presentation Gate** | Implementing overlay card + screen-off notification surface | ChatGPT |
 | **G5 — M5 Hardening & Device Gate** | Accepting continuous screen-off operation & battery behavior | ChatGPT + Product Owner |
 | **G6 — M6 MVP Release Gate** | Declaring MVP complete / release candidate | ChatGPT + Product Owner |
+
+> **Explicit gate rule:** No milestone receives blanket approval. G0 unlocks **M1 planning only**; M1 implementation requires explicit ChatGPT approval of the separate M1 planning PR and exact reviewed commit.
 
 ---
 
@@ -119,7 +121,7 @@ A formal change request (ADR update or PR note approved by ChatGPT) is **require
 - Introducing any paid dependency, API key, or subscription.
 - Changing raw-audio handling, logging, or data-retention rules.
 - Adding `BOOT_COMPLETED`, `WAKE_LOCK`, `USE_FULL_SCREEN_INTENT`, or TTS.
-- Modifying an **Accepted (Baseline)** ADR (`ADR-001`, `ADR-002`, `ADR-004`–`ADR-010`).
+- Modifying an **Accepted (Prior v1.0 Baseline)** ADR (`ADR-001`, `ADR-002`, `ADR-004`–`ADR-010`).
 - Changing approved product requirements (requires Product Owner approval).
 
 If an engineer discovers during implementation that an approved plan is blocked or contradicts an Android OS constraint:

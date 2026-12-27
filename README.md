@@ -15,11 +15,11 @@ WordWhisper is a native Android vocabulary companion for reading. During an expl
 
 ## Project status
 
-Currently in **Phase 0 — Architecture & Planning**. Documentation only — **no application code has been implemented**. Implementation of M1 must not begin until the Phase 0 PR and M1 plan PR have been reviewed and explicitly approved.
+Currently in **Phase 0 — Architecture & Planning**. Documentation only — **no application code has been implemented**. **G0 approval authorizes M1 planning only** (not M1 scaffolding or coding); M1 implementation requires a separate documentation-only planning PR and explicit ChatGPT approval of that exact PR and commit.
 
 ## Documentation
 
-### Phase 0 Core Documentation
+### Canonical Phase 0 Documentation (`docs/*.md` — Authoritative)
 - [Product Requirements](docs/PRODUCT_REQUIREMENTS.md)
 - [System Architecture](docs/SYSTEM_ARCHITECTURE.md)
 - [Technology Stack](docs/TECHNOLOGY_STACK.md)
@@ -29,10 +29,10 @@ Currently in **Phase 0 — Architecture & Planning**. Documentation only — **n
 - [Implementation Roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Technical Risks](docs/TECHNICAL_RISKS.md)
 
-### Preserved v1.0 Baseline Documents
-*(Kept untouched pending ADR-017 path-layout reconciliation.)*
-- [Baseline System Architecture v1.0](docs/architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md)
-- [Baseline Architecture Decisions v1.0](docs/architecture/ARCHITECTURE_DECISIONS.md)
+### Historical v1.0 Baseline Documents (Non-Authoritative — Frozen)
+*(Preserved untouched under `docs/architecture/` for repository history only; superseded by flat `docs/*.md` per proposed ADR-017.)*
+- [Historical Baseline System Architecture v1.0](docs/architecture/WORDWHISPER_SYSTEM_ARCHITECTURE.md)
+- [Historical Baseline Architecture Decisions v1.0](docs/architecture/ARCHITECTURE_DECISIONS.md)
 
 ## Development workflow
 
