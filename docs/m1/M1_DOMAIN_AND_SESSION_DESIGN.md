@@ -20,8 +20,8 @@ Pure-Kotlin immutable models (zero `android.*` imports):
 | **`RecognitionEvent`** | `rawText: String`, `normalizedWord: String`, `confidence: Float?` (**nullable — never fabricated**), `modelId: String`, `utteranceDurationMs: Long`, `detectedAtEpochMs: Long` | Local validated event emitted by `RecognitionPipeline` (M2/M3). Test-only fakes in M1. |
 | **`LookupStatus`** (enum) | `CACHED`, `FETCHED`, `NOT_FOUND`, `OFFLINE`, `RATE_LIMITED`, `ERROR`, `PENDING_M3` | Honest status stored per `SessionWord`; distinguishes recognition from dictionary confirmation. |
 | **`SessionError`** (sealed) | `MicPermissionDenied`, `MicPermissionRevoked`, `ForegroundStartRejected(reason)`, `AudioUnavailable`, `CaptureSilenced`, `ServiceInterrupted`, `PersistenceFailure(detail)`, `Unknown(detail)` | Typed actionable errors without raw audio or ambient transcripts. |
-| **`SessionSnapshot`** | `session: ReadingSession?`, `activeAttemptId: String?`, `state: SessionState`, `pendingStopReason: PendingStopReason?`, `notificationsReducedMode: Boolean`, `lastError: SessionError?`, `lastAcceptedWord: String?` | Single UI-observable state emitted via `StateFlow`. |
-| **`ServiceLifecycleEvent`** (sealed) | `Started`, `StartFailed`, `PauseRequested`, `StopRequested`, `Paused`, `Stopped`, `FatalError` — **all carry `(sessionId, attemptId)`** | Delivered non-blockingly in FIFO order from `ReadingSessionService` via buffered `Channel`. |
+| **`SessionSnapshot`** | `session: ReadingSession?`, `activeAttemptId: String?`, `activeAttemptSeq: Long?`, `state: SessionState`, `pendingStopReason: PendingStopReason?`, `notificationsReducedMode: Boolean`, `lastError: SessionError?`, `lastAcceptedWord: String?` | Single UI-observable state emitted via `StateFlow`. |
+| **`ServiceLifecycleEvent`** (sealed) | `Started`, `StartFailed`, `PauseRequested`, `StopRequested`, `Paused`, `Stopped`, `FatalError` — **all carry `(sessionId, attemptId, attemptSeq)`** | Delivered non-blockingly in FIFO order over **`Channel.UNLIMITED`** from `ReadingSessionService`. |
 
 > **Known recognition limitation:** `RecognitionEvent` contains **no speaker identity field** because MVP does not verify speaker identity. Single-token output does not prove user intent — ambient TV, nearby conversations, other speakers, or sentence fragments may trigger false lookups in M2/M3. Dictionary membership must **never** be used to silently autocorrect or validate `normalizedWord`.
 
@@ -30,7 +30,7 @@ Pure-Kotlin immutable models (zero `android.*` imports):
 ## 2. Canonical Session State Machine
 
 ```text
-                             Start (visible + RECORD_AUDIO, new attemptId)
+                             Start (visible + RECORD_AUDIO, new attemptId + attemptSeq)
        +-----------------------------------------------------------------------+
        |                                                                       v
     [IDLE] <---- ResetToIdle ----- [STOPPED] <---- ServiceStopped -------- [STOPPING]
@@ -41,11 +41,11 @@ Pure-Kotlin immutable models (zero `android.*` imports):
        |                              |                                     |  v  |
        |                          [PAUSED] <--------------------------------+  |  |
        |                           |                                           |  |
-       |  Resume (visible +        | (new attemptId)                           |  |
+       |  Resume (visible +        | (new attemptId + higher attemptSeq)       |  |
        |  RECORD_AUDIO -> new FGS) +--------------> [STARTING]                 |  |
        |                                              |   |                    |  |
        |                                              |   +-- Started -------->[LISTENING]
-       |                                              |      (matching attemptId) |
+       |                                              |      (matching tuple)     |
        |                                              |                           |
        |                                StartFailed --+                           |
        |                                (caller OR svc)   FatalError -------------+
@@ -60,83 +60,96 @@ Pure-Kotlin immutable models (zero `android.*` imports):
 
 | # | Current State | Trigger / Event | Preconditions | Next State | Postconditions / Side Effects |
 |---|---|---|---|---|---|
-| T1 | `IDLE` | `RequestStart(perms)` | `isAppVisible && hasRecordAudio` | `STARTING` | Generate `sessionId` + `attemptId`; persist `ReadingSession(STARTING)`; release `stateMutex`; call `serviceController.startSession(sessionId, attemptId)` (see Section 5 for caller-site failure!). |
-| T2 | `STARTING` | `Service.Started(sId, aId)` | `sId == session.id && aId == activeAttemptId` | `LISTENING` | Record `lastSegmentStartedAtMs`; persist `LISTENING`. *(Stale mismatch handled by Section 5!)* |
-| T3 | `STARTING` | `StartFailed(sId, aId, err)` *(caller-site OR service-site)* | Matching `sId && aId` | `ERROR` | Clear `activeAttemptId`; set `lastError = err`; persist `ERROR` + `endedAt` (zero dangling `STARTING` row!). |
-| T4 | `LISTENING` | `RequestPause` *(in-app)* OR `Service.PauseRequested(sId, aId)` *(notification `ACTION_PAUSE`, matching `sId && aId`)* | Active session | `STOPPING` (`pending = PAUSE`) | **Do NOT publish `PAUSED` yet!** Release `stateMutex`; cancel/detach `lookupScope` (never await!). For in-app path, call `serviceController.requestPause(sId, aId)`. For notification path, service has already validated `sId && aId`, emitted `PauseRequested` first into FIFO `Channel`, and begun its own teardown. |
-| T5 | `STOPPING` (`pending = PAUSE`) | `Service.Paused(sId, aId)` | **`sId == session.id && aId == activeAttemptId`** | `PAUSED` | Accumulate `activeDurationMs`; clear `activeAttemptId` & `pendingStopReason`; persist `PAUSED`. **UI now honestly reports `PAUSED`!** *(Stale `attemptId` ignored!)* |
-| T6 | `PAUSED` | `RequestResume(perms)` | **`isAppVisible && hasRecordAudio`** | `STARTING` | Generate **new `attemptId`** for existing `session.id`; persist `STARTING`; release `stateMutex`; call `serviceController.startSession(session.id, newAttemptId)`. |
-| T7 | `LISTENING` | `RequestStop` *(in-app)* OR `Service.StopRequested(sId, aId)` *(notification `ACTION_STOP`, matching `sId && aId`)* | Active session | `STOPPING` (`pending = STOP`) | Release `stateMutex`; cancel/detach `lookupScope` (never await!). For in-app path, call `serviceController.requestStop(sId, aId)`. For notification path, service emits `StopRequested` first in FIFO order before teardown. |
-| T8 | `STARTING` | `RequestStop` OR `Service.StopRequested(sId, aId)` *(matching `sId && aId`)* | Startup in flight | `STOPPING` (`pending = STOP`) | Cancel/detach `lookupScope`; for in-app path, call `serviceController.requestStop(sId, aId)`. Any late `Started(sId, aId)` is rejected & told to stop (Section 5!). |
-| T9 | `STOPPING` (`pending = STOP`) | `Service.Stopped(sId, aId)` *(or raced `Service.Paused(sId, aId)`)* | **`sId == session.id && aId == activeAttemptId`** | `STOPPED` | Accumulate `activeDurationMs` if started; clear `activeAttemptId` & `pendingStopReason`; persist `STOPPED` + `endedAt`. *(Strict identity check prevents stale `A1` events from finalizing `A2`!)* |
-| T10 | `STOPPING` (`pending = PAUSE`) | `RequestStop` OR `Service.StopRequested(sId, aId)` *(matching `sId && aId`)* | Teardown in flight | `STOPPING` (`pending = STOP`) | Upgrade `pendingStopReason` to `STOP` so final ack lands cleanly in `STOPPED` (never `PAUSED`). |
+| T1 | `IDLE` | `RequestStart(perms)` | `isAppVisible && hasRecordAudio` | `STARTING` | Generate `sessionId`, `attemptId` (UUID), and monotonic **`attemptSeq: Long`** (`AppContainer` `AtomicLong.incrementAndGet()`); persist `ReadingSession(STARTING)`; release `stateMutex`; call `serviceController.startSession(sessionId, attemptId, attemptSeq)`. |
+| T2 | `STARTING` | `Service.Started(sId, aId, seq)` | `sId == session.id && aId == activeAttemptId && seq == activeAttemptSeq` | `LISTENING` | Record `lastSegmentStartedAtMs`; persist `LISTENING`. *(Stale mismatch handled by Section 5!)* |
+| T3 | `STARTING` | `StartFailed(sId, aId, seq, err)` *(caller-site OR service-site)* | Matching `(sId, aId, seq)` | `ERROR` | Clear `activeAttemptId` & `activeAttemptSeq`; set `lastError = err`; persist `ERROR` + `endedAt` (zero dangling `STARTING` row!). |
+| T4 | `LISTENING` | `RequestPause` *(in-app)* OR `Service.PauseRequested(sId, aId, seq)` *(notification `ACTION_PAUSE`)* | Active session + matching `(sId, aId, seq)` for event | `STOPPING` (`pending = PAUSE`) | **Do NOT publish `PAUSED` yet!** Release `stateMutex`; cancel/detach `lookupScope` (never await!). For in-app path, call `serviceController.requestPause(sId, aId, seq)`. For notification path, service has already queued teardown & emitted `PauseRequested` first into FIFO `Channel.UNLIMITED`. |
+| T5 | `STOPPING` (`pending = PAUSE`) | `Service.Paused(sId, aId, seq)` | **`sId == session.id && aId == activeAttemptId && seq == activeAttemptSeq`** | `PAUSED` | Accumulate `activeDurationMs`; clear `activeAttemptId`, `activeAttemptSeq` & `pendingStopReason`; persist `PAUSED`. **UI now honestly reports `PAUSED`!** |
+| T6 | `PAUSED` | `RequestResume(perms)` | **`isAppVisible && hasRecordAudio`** | `STARTING` | Generate **new `attemptId`** and strictly higher **`attemptSeq`** for existing `session.id`; persist `STARTING`; release `stateMutex`; call `serviceController.startSession(session.id, newAttemptId, newAttemptSeq)`. |
+| T7 | `LISTENING` | `RequestStop` *(in-app)* OR `Service.StopRequested(sId, aId, seq)` *(notification `ACTION_STOP`)* | Active session + matching `(sId, aId, seq)` for event | `STOPPING` (`pending = STOP`) | Release `stateMutex`; cancel/detach `lookupScope` (never await!). For in-app path, call `serviceController.requestStop(sId, aId, seq)`. For notification path, service emits `StopRequested` first in FIFO order before teardown. |
+| T8 | `STARTING` | `RequestStop` OR `Service.StopRequested(sId, aId, seq)` | Startup in flight + matching `(sId, aId, seq)` for event | `STOPPING` (`pending = STOP`) | Cancel/detach `lookupScope`; for in-app path, call `serviceController.requestStop(sId, aId, seq)`. Late `Started(sId, aId, seq)` is rejected & told to stop (Section 5!). |
+| T9 | `STOPPING` (`pending = STOP`) | `Service.Stopped(sId, aId, seq)` *(or raced `Service.Paused(sId, aId, seq)`)* | **`sId == session.id && aId == activeAttemptId && seq == activeAttemptSeq`** | `STOPPED` | Accumulate `activeDurationMs` if started; clear `activeAttemptId`, `activeAttemptSeq` & `pendingStopReason`; persist `STOPPED` + `endedAt`. |
+| T10 | `STOPPING` (`pending = PAUSE`) | `RequestStop` OR `Service.StopRequested(sId, aId, seq)` | Teardown in flight + matching `(sId, aId, seq)` for event | `STOPPING` (`pending = STOP`) | Upgrade `pendingStopReason` to `STOP` so final ack lands cleanly in `STOPPED` (never `PAUSED`). |
 | T11 | `PAUSED` / `ERROR` | `RequestStop` | FGS already stopped | `STOPPED` | Idempotent finalization: persist `STOPPED` + `endedAt`. |
-| T12 | `STARTING` / `LISTENING` / `STOPPING` | `Service.FatalError(sId, aId, err)` | **`sId == session.id && aId == activeAttemptId`** | `ERROR` | Clear `activeAttemptId` & `pendingStopReason`; cancel/detach `lookupScope`; persist `ERROR` + `endedAt`. |
+| T12 | `STARTING` / `LISTENING` / `STOPPING` | `Service.FatalError(sId, aId, seq, err)` | **`sId == session.id && aId == activeAttemptId && seq == activeAttemptSeq`** | `ERROR` | Clear `activeAttemptId`, `activeAttemptSeq` & `pendingStopReason`; cancel/detach `lookupScope`; persist `ERROR` + `endedAt`. |
 | T13 | `STOPPED` / `ERROR` | `ResetToIdle` | Terminal state | `IDLE` | Clear in-memory snapshot pointer & `lastError` (DB history preserved). |
 
-> **Strict identity invariant (all lifecycle events):** Every transition consuming a `ServiceLifecycleEvent` (`T2`, `T3`, `T4` notification, `T5`, `T7` notification, `T8` notification, `T9`, `T10` notification, `T12`) **must** verify **both** `event.sessionId == currentSession.id` **and** `event.attemptId == activeAttemptId`. The *only* coordinator path acting on a non-matching event is Section 5's stale-`Started` cleanup (which dispatches `requestStop(staleSId, staleAId)` without mutating coordinator state).
+> **Strict identity invariant (all lifecycle events):** Every transition consuming a `ServiceLifecycleEvent` **must** verify **`event.sessionId == currentSession.id && event.attemptId == activeAttemptId && event.attemptSeq == activeAttemptSeq`**. The *only* coordinator path acting on a non-matching event is Section 5's stale-`Started` cleanup (which dispatches `requestStop(staleSId, staleAId, staleSeq)` without mutating coordinator state).
 >
 > **Idempotency note for FIFO `PauseRequested` / `StopRequested`:** If an in-app `RequestPause` / `RequestStop` already transitioned the coordinator into `STOPPING(PAUSE | STOP)`, a subsequent matching `PauseRequested` / `StopRequested` is an idempotent no-op.
 
 ### Critical Pause / Resume Policy (Approved Phase 0 — ADR-014)
 
-- **Pause** = service validates `(sId, aId)`, pushes `PauseRequested`, stops & releases `AudioRecord` + clears transient audio buffers + calls `stopForeground(STOP_FOREGROUND_REMOVE)` + `stopSelfResult(startId)`, then pushes `Service.Paused` → coordinator publishes and persists **`PAUSED`**.
-- **Resume** = **foreground-only**. User opens WordWhisper visibly, app checks `RECORD_AUDIO`, generates a fresh `attemptId`, and launches a **new** valid microphone FGS (`PAUSED → STARTING → LISTENING`).
+- **Pause** = service validates `(sId, aId, seq)`, pushes `PauseRequested`, runs serialized `stopAndClearBuffers()`, calls `stopForeground(STOP_FOREGROUND_REMOVE)`, pushes `Service.Paused` **first**, clears owned IDs, then calls `stopSelfResult(startId)` last → coordinator publishes and persists **`PAUSED`**.
+- **Resume** = **foreground-only**. User opens WordWhisper visibly, app checks `RECORD_AUDIO`, allocates a fresh `attemptId` + strictly higher `attemptSeq`, and launches a **new** valid microphone FGS (`PAUSED → STARTING → LISTENING`).
 - **Prohibited assumption:** Never assume a background notification action can restart microphone capture.
 
 ---
 
-## 4. Explicit Acknowledgement Sequence & Deadlock-Free Locking
+## 4. Explicit Acknowledgement Sequence, Non-Dropping Policy & Deadlock-Free Locking
+
+- **Non-dropping lifecycle channel:** `AppContainer` owns **`Channel<ServiceLifecycleEvent>(capacity = Channel.UNLIMITED)`** (FIFO, kept open for the process lifetime). Lifecycle events are tiny and infrequent (tens per hour, never per audio frame), so **`trySend()` never overflows or silently drops** `StartFailed`, `PauseRequested`, `Paused`, `StopRequested`, `Stopped`, or `FatalError`. Callers still check `ChannelResult.isSuccess` and log a non-content error on unexpected closure.
 
 ```text
-In-app Pause                             Notification ACTION_PAUSE(sId, aId)
-  |                                        |
-  v                                        v
-Coordinator locks stateMutex:            Service validates (sId==owned && aId==owned && !isTearingDown):
-  LISTENING -> STOPPING(pending=PAUSE)     - Stale? Ignore & return START_NOT_STICKY (never stopSelfResult!)
-Coordinator UNLOCKS stateMutex:            - Match? Set isTearingDown = true, then:
-  |-> cancelChildren() on lookupScope        1. eventSink.trySend(PauseRequested(sId, aId))
-  |-> serviceController.requestPause()       2. recognitionPipeline.stopAndClearBuffers()
-       |                                     3. stopForeground(STOP_FOREGROUND_REMOVE)
-       v                                     4. clear owned IDs; stopSelfResult(startId)
-Service validates & runs steps 1-5 --------> 5. eventSink.trySend(Paused(sId, aId))
-                                                |
-                                                v
-                                         FIFO Buffered Channel (AppContainer)
-                                                |
-                                                v
-                                         Coordinator collector (strict sId && aId match):
-                                           - PauseRequested: LISTENING -> STOPPING(pending=PAUSE)
-                                             (idempotent no-op if already STOPPING(PAUSE))
-                                           - Paused: STOPPING(pending=PAUSE) -> PAUSED
-                                             (UI reports PAUSED ONLY now!) -> persist PAUSED
+In-app Pause                               Notification ACTION_PAUSE(sId, aId, seq)
+  |                                          |
+  v                                          v
+Coordinator locks stateMutex:              Service enqueues PauseCmd into single-lane
+  LISTENING -> STOPPING(pending=PAUSE)     serviceCommandChannel (Channel.UNLIMITED, main-thread
+Coordinator UNLOCKS stateMutex:            serialized coroutine — NO interleaving with suspend ops!)
+  |-> cancelChildren() on lookupScope        |
+  |-> serviceController.requestPause()       v
+       |                                   Dequeue validates (sId==owned && aId==owned && seq==owned && !isTearingDown):
+       v                                     - Stale? Ignore completely (NO stopSelfResult!)
+Enqueued into serviceCommandChannel -------> - Match? Execute strictly in order:
+                                                 1. isTearingDown = true
+                                                 2. eventSink.trySend(PauseRequested(sId, aId, seq))
+                                                 3. recognitionPipeline.stopAndClearBuffers() [awaited sequentially]
+                                                 4. stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false
+                                                 5. eventSink.trySend(Paused(sId, aId, seq))   [BEFORE stopSelfResult!]
+                                                 6. clear owned IDs; isTearingDown = false
+                                                 7. stopSelfResult(startId)                    [LAST — protects newer queued START!]
+                                                      |
+                                                      v
+                                               FIFO Channel.UNLIMITED (AppContainer)
+                                                      |
+                                                      v
+                                               Coordinator collector (strict sId && aId && seq match):
+                                                 - PauseRequested: LISTENING -> STOPPING(PAUSE)
+                                                   (no-op if already STOPPING(PAUSE))
+                                                 - Paused: STOPPING(PAUSE) -> PAUSED
+                                                   (UI reports PAUSED ONLY now!) -> persist PAUSED
 ```
 
-*(Identical FIFO two-event ordering applies to notification `ACTION_STOP`: `StopRequested(sId, aId)` → `STOPPING(pending=STOP)` → `Stopped(sId, aId)` → `STOPPED` + `endedAt`.)*
-
-- **Why the UI never lies:** `PAUSED` (and `STOPPED`) is published **only after** `ReadingSessionService` finishes its teardown and emits `Paused` / `Stopped` matching both `sessionId` and `attemptId`. Notification-originated Pause/Stop visibly enters `STOPPING` first via FIFO `PauseRequested` / `StopRequested`.
-- **Why deadlocks cannot happen:** `stateMutex` is held **exclusively** for microsecond-scale pure in-memory reductions. It is **never** held across `serviceController.*`, Room I/O, `lookupScope` cancellation, or waiting on any service event. Service callbacks push via non-blocking `trySend` onto an application-scoped FIFO buffered `Channel`.
+*(Identical FIFO ordering applies to notification `ACTION_STOP`: `StopRequested` → teardown → `Stopped` → clear IDs → `stopSelfResult(startId)`.)*
 
 ---
 
-## 5. FGS Start Failure Handling, Stale-Event Guard & Service-Side Attempt Protection
+## 5. Monotonic `attemptSeq`, Serialized Teardown & Handover Protocol
 
-Every `Start` / `Resume` generates a unique **`attemptId` (UUID)** attached to Intent extras and echoed in every `ServiceLifecycleEvent`. Android reuses one `ReadingSessionService` component instance, so the service tracks `(ownedSessionId, ownedAttemptId, ownedStartId, isTearingDown)` on the main thread:
+Because Android reuses one `ReadingSessionService` instance and `stopAndClearBuffers()` is a `suspend` function, the service uses **two mechanisms together**:
+1. **Monotonic `attemptSeq: Long`** (allocated by `AppContainer`'s `AtomicLong` for the process lifetime — strictly ordered so reordered/late `ACTION_START` intents are always distinguishable from newer attempts).
+2. **Single-lane FIFO `serviceCommandChannel = Channel<ServiceCommand>(Channel.UNLIMITED)`** consumed by **one** coroutine on `Dispatchers.Main.immediate`. `onStartCommand()` only checks `attemptSeq` (for `ACTION_START`) and enqueues; **no two starts, teardowns, or supersessions ever execute concurrently**.
 
-| Service-Side Intent Guard (`onStartCommand(intent, flags, startId)`) | Rule |
+Service state (accessed strictly on main thread): `highestSeenAttemptSeq: Long = 0L`, `ownedSessionId: String?`, `ownedAttemptId: String?`, `ownedAttemptSeq: Long?`, `ownedStartId: Int?`, `isTearingDown: Boolean`, `isForeground: Boolean`.
+
+| `onStartCommand` / Single-Lane Queue Rule | Exact Behavior |
 |---|---|
-| `intent == null` or missing `(sessionId, attemptId)` | Do not start capture; call `stopSelfResult(startId)` (if nothing active) and return `START_NOT_STICKY`. |
-| `ACTION_START(sId, aId)` — same `(sId, aId)` already owned & active | Idempotent no-op (do not duplicate `Started` or restart capture); return `START_NOT_STICKY`. |
-| `ACTION_START(sId, aId)` — different older attempt still owned | Supersede cleanly: run `stopAndClearBuffers()`, emit `Stopped(oldSId, oldAId)`, then bind `(sId, aId, startId)`, set `isTearingDown = false`, call `ServiceCompat.startForeground(...)`, and emit `Started(sId, aId)`. |
-| `ACTION_PAUSE(sId, aId)` / `ACTION_STOP(sId, aId)` — **stale/mismatched** (`sId != ownedSessionId \|\| aId != ownedAttemptId \|\| isTearingDown`) | **IGNORE COMPLETELY!** Do **not** call `stopAndClearBuffers()`, `stopForeground()`, `stopSelf()`, or **`stopSelfResult(startId)`** *(calling `stopSelfResult(startId)` on a late stale intent that carries the newest `startId` would accidentally kill the newer active attempt!)*. Simply return `START_NOT_STICKY`. |
-| `ACTION_PAUSE(sId, aId)` / `ACTION_STOP(sId, aId)` — **matching active attempt** | Set `isTearingDown = true`; push `PauseRequested`/`StopRequested`; run `stopAndClearBuffers()`; call `stopForeground(STOP_FOREGROUND_REMOVE)`; clear owned IDs; push `Paused`/`Stopped`; call **`stopSelfResult(startId)`** (protects any newer queued `ACTION_START` with a higher `startId`!). |
+| `intent == null` or missing `(sessionId, attemptId, attemptSeq)` | If nothing owned/active and queue empty, call `stopSelfResult(startId)`. Return `START_NOT_STICKY`. |
+| `ACTION_START(sId, aId, seq)` with **`seq <= highestSeenAttemptSeq`** *(checked synchronously in `onStartCommand`!)* | **STALE / REORDERED / DUPLICATE `ACTION_START`!** Ignore completely — do **not** enqueue, do **not** disturb active attempt, do **not** call `stopForeground()` or `stopSelfResult(startId)`. Return `START_NOT_STICKY`. |
+| `ACTION_START(sId, aId, seq)` with **`seq > highestSeenAttemptSeq`** | Set `highestSeenAttemptSeq = seq` synchronously and enqueue `StartCmd(sId, aId, seq, startId)`. **Even if an older attempt is mid-teardown (`isTearingDown == true`), `StartCmd` waits strictly behind it in the single-lane queue!** |
+| `StartCmd` dequeued while older attempt `old` still owned *(supersession)* | Execute full non-interleaving teardown of `old`: `isTearingDown = true` → `stopAndClearBuffers()` → `eventSink.trySend(Stopped(oldSId, oldAId, oldSeq))` → clear `old` IDs → `isTearingDown = false` → **then** bind `(sId, aId, seq, startId)` and call `ServiceCompat.startForeground(...)` (keeping `isForeground = true` on success, emitting `Started(sId, aId, seq)`). |
+| `StartCmd` `ServiceCompat.startForeground()` throws *(fresh OR after superseding already-foreground `old`!)* | Run `stopAndClearBuffers()`; **if `isForeground`, call `stopForeground(STOP_FOREGROUND_REMOVE)` and set `isForeground = false`**; emit **`StartFailed(sId, aId, seq, err)`** *before* stopping; clear owned IDs and `isTearingDown = false`; call **`stopSelfResult(startId)`** last. |
+| `ACTION_PAUSE`/`ACTION_STOP(sId, aId, seq)` dequeued — **stale/mismatch** (`sId != owned \|\| aId != owned \|\| seq != owned \|\| isTearingDown`) | **IGNORE COMPLETELY!** Do **not** call `stopAndClearBuffers()`, `stopForeground()`, `stopSelf()`, or **`stopSelfResult(startId)`**. |
+| `ACTION_PAUSE`/`ACTION_STOP(sId, aId, seq)` dequeued — **matching active attempt** | `isTearingDown = true` → `trySend(PauseRequested / StopRequested)` → `stopAndClearBuffers()` → `stopForeground(STOP_FOREGROUND_REMOVE)` (`isForeground = false`) → **`trySend(Paused / Stopped)`** → clear owned IDs & `isTearingDown = false` → **`stopSelfResult(startId)`** last *(returns `false` safely if a newer `ACTION_START` already entered `onStartCommand` with a higher `startId`!)*. |
+| `Service.onDestroy()` safety net *(unexpected OS kill / Task Manager stop while `ownedAttemptId != null && !isTearingDown`)* | Call synchronous non-suspending **`recognitionPipeline.emergencyClearBuffersSync()`** → emit **`FatalError(ownedSId, ownedAId, ownedSeq, ServiceInterrupted)`** → clear owned IDs → cancel `serviceScope`. |
 
 | Coordinator Failure / Race Case | Where Caught | Action & Cleanup | State Transition & Persistence |
 |---|---|---|---|
-| **1. Caller-site failure:** `startForegroundService()` throws before `onStartCommand()` runs | `AndroidSessionServiceController.startSession(...)` | Returns `StartDispatchResult.Failed(ForegroundStartRejected)`; no service instance exists. | `STARTING → ERROR(ForegroundStartRejected)`; clears `activeAttemptId`; persists `ERROR` + `endedAt`. |
-| **2. Service-site failure:** `ServiceCompat.startForeground()` throws inside `onStartCommand()` | `ReadingSessionService.onStartCommand()` | Runs `stopAndClearBuffers()`, clears owned IDs, calls `stopSelfResult(startId)`, pushes `StartFailed(sId, aId, err)`. | Strict `sId && aId` match → `STARTING → ERROR`; clears `activeAttemptId`; persists `ERROR` + `endedAt`. |
-| **3. Late / stale `Service.Started(sId, oldAttemptId)`** | `SessionCoordinator` collector | Sees `state != STARTING \|\| sId != session.id \|\| aId != activeAttemptId`. Does **not** enter `LISTENING`. Dispatches `serviceController.requestStop(event.sessionId, event.attemptId)`. *(Service-side guard ensures this stops only `oldAttemptId`, never a newer `A2`!)* | State unchanged; zero orphaned FGS! |
-| **4. Late `Paused`/`Stopped`/`PauseRequested`/`StopRequested`/`StartFailed`/`FatalError` for superseded `attemptId`** | `SessionCoordinator` collector | Fails strict `sId && aId` check → **ignored harmlessly**. | Active attempt (e.g., `A2`) remains intact until its own matching acknowledgement arrives! |
+| **1. Caller-site failure:** `startForegroundService()` throws before `onStartCommand()` runs | `AndroidSessionServiceController.startSession(...)` | Returns `StartDispatchResult.Failed(ForegroundStartRejected)`; no service instance exists. | `STARTING → ERROR(ForegroundStartRejected)`; clears `activeAttemptId`/`activeAttemptSeq`; persists `ERROR` + `endedAt`. |
+| **2. Service-site failure:** `ServiceCompat.startForeground()` throws | `ReadingSessionService` single-lane `StartCmd` | Full cleanup (including `stopForeground(REMOVE)` if previously foreground); emits `StartFailed(sId, aId, seq, err)` before `stopSelfResult(startId)`. | Strict `(sId, aId, seq)` match → `STARTING → ERROR`; clears active attempt; persists `ERROR` + `endedAt`. |
+| **3. Late / stale `Service.Started(sId, oldAId, oldSeq)`** | `SessionCoordinator` collector | Sees `state != STARTING` or `(sId, aId, seq)` mismatch. Does **not** enter `LISTENING`. Dispatches `serviceController.requestStop(sId, oldAId, oldSeq)`. | State unchanged; zero orphaned FGS! |
+| **4. Late `Paused`/`Stopped`/`PauseRequested`/`StopRequested`/`StartFailed`/`FatalError` for superseded attempt** | `SessionCoordinator` collector | Fails strict `(sId, aId, seq)` check → **ignored harmlessly**. | Active attempt remains intact until its own matching acknowledgement arrives! |
 
 ---
 
@@ -145,7 +158,7 @@ Every `Start` / `Resume` generates a unique **`attemptId` (UUID)** attached to I
 | Current State | Trigger | Behavior |
 |---|---|---|
 | `IDLE` | `Pause` / `Resume` / `Stop` | No-op (typed rejection, zero FGS call). |
-| `STARTING` | `Start` / `Resume` / `Pause` | `Start`/`Resume` no-op (prevents double-tap duplicate FGS). `Pause` ignored or treated as `Stop` during startup (recommended: reject until `LISTENING`, while `Stop` cancels cleanly per `T8`). |
+| `STARTING` | `Start` / `Resume` / `Pause` | **Definitive rule:** All three are **rejected / no-op** while in `STARTING` (prevents duplicate FGS launches and ambiguous pause-before-start races). Only `Stop` cancels an in-flight startup cleanly per `T8`. |
 | `LISTENING` | `Start` / `Resume` | No-op (idempotent). |
 | `PAUSED` | `Pause` | No-op (FGS already stopped). |
 | `PAUSED` | `Resume(isAppVisible = false)` | Rejected (`ForegroundRequired`); **zero** FGS start attempt. |
