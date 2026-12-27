@@ -343,9 +343,10 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "Open-source credits: sherpa-onnx (Apache 2.0), Silero VAD, " +
-                                "Open English WordNet 2025+ (CC BY 4.0), FrequencyWords (MIT), enable1. " +
-                                "See THIRD_PARTY_NOTICES.md.",
+                            text = "Third-party credits: sherpa-onnx (Apache 2.0), NVIDIA Parakeet (CC BY 4.0 upstream), " +
+                                "Silero VAD (MIT upstream), Open English WordNet 2025+ (CC BY 4.0), " +
+                                "FrequencyWords (MIT), enable1. Redistribution notices and provenance notes: " +
+                                "see THIRD_PARTY_NOTICES.md.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
