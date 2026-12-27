@@ -75,10 +75,10 @@ app/src/main/java/com/wordwhisper/app/
 
 | Component | Owns / Allowed | Explicitly Forbidden |
 |---|---|---|
-| **`ReadingSessionService`** (`service`) | **Exclusively owns** its own `ServiceCompat.startForeground()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelfResult(startId)` (generic `stopSelf()` is prohibited for attempt teardown), serialized single-lane command queue (`serviceCommandChannel`), capture/buffer cleanup (`recognitionPipeline.stopAndClearBuffers()` + idempotent non-suspending `emergencyClearBuffersSync()` for `onDestroy()` across every lifecycle phase), and ongoing notification (Pause & Stop actions). Delivers typed `ServiceLifecycleEvent`s via **`submitServiceEvent(...)`** (backed by `Channel.UNLIMITED`). | **NO** dictionary networking/HTTP. **NO** Room/DAO/repository writes. **NO** floating card/overlay UI. **NO** word-result notifications. **NO** `BOOT_COMPLETED` start. |
+| **`ReadingSessionService`** (`service`) | **Exclusively owns** its own `ServiceCompat.startForeground()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelfResult(startId)` (generic `stopSelf()` is prohibited for attempt teardown), serialized single-lane command queue (`serviceCommandChannel`), capture/buffer cleanup via **generation-scoped non-blocking `AtomicReference` CAS `CaptureResourceReleaser` instances** (`activeReleaser.release()`, plus `recognitionPipeline.stopAndClearBuffers(generation)` / `emergencyClearBuffersSync(generation)`), and ongoing notification (Pause & Stop actions). Delivers typed `ServiceLifecycleEvent`s via **`submitServiceEvent(...)`** (backed by `Channel.UNLIMITED`). | **NO** dictionary networking/HTTP. **NO** Room/DAO/repository writes. **NO** floating card/overlay UI. **NO** word-result notifications. **NO** `BOOT_COMPLETED` start. |
 | **`AndroidSessionServiceController`** (`service`) | Thin command adapter implementing `SessionServiceController`. Wraps `ContextCompat.startForegroundService(...)` in `try/catch` (catching caller-site `SecurityException` / `ForegroundServiceStartNotAllowedException`) and sends internal `ACTION_PAUSE` / `ACTION_STOP` intents carrying `(sessionId, attemptId, attemptSeq)`. | Must **never** call `stopForeground()`, `stopSelf()`, or `stopSelfResult()` itself, never persist DB state, and never hold a direct reference to a `Service` instance. |
-| **`RecognitionPipeline`** (`recognition`) | Local-only audio-to-event contract (no-op stub in M1; VAD/STT/validation/confidence/dedup in M2–M3). Emits typed `RecognitionEvent`s. Exposes both `suspend stopAndClearBuffers(): CleanupOutcome` and `emergencyClearBuffersSync(): CleanupOutcome`, **both backed by one serialized single-flight `AudioResourceReleaser`** so async teardown and `onDestroy()` never concurrently release the same hardware resource. | **NO** network calls. **NO** database writes. **NO** dictionary-based autocorrection. **NO** UI references. **NO** speaker-ID claims. |
-| **`SessionCoordinator`** (`domain/session`) | Single source of truth (`StateFlow<SessionSnapshot>`); allocates monotonic `attemptSeq: Long` (`AtomicLong` per process); drives `SessionStateMachine`; enforces Hardened Option A `T15` (single unresolved supersession, `STOPPING` barrier); tracks bounded `finalizedAttempts` keyed by `AttemptIdentity` for at-most-once finalization & duration accounting; issues typed commands via `SessionServiceController`; consumes `ServiceLifecycleEvent`s via `Channel.UNLIMITED` FIFO sink and `RecognitionEvent`s from pipeline; runs async lookups on decoupled `lookupScope`; persists via the 3 repositories; dispatches results to `ResultPresenter`. | Must **never** call `stopForeground()`, `stopSelf()`, or `stopSelfResult()` directly. Must **never** hold its state `Mutex` while issuing service commands or awaiting callbacks. Must **never** block Pause/Stop on a pending lookup job. Must **never** correlate old-attempt failures by `sessionId` alone. |
+| **`RecognitionPipeline`** (`recognition`) | Local-only audio-to-event contract (no-op stub in M1; VAD/STT/validation/confidence/dedup in M2–M3). Emits typed `RecognitionEvent`s. Supports **generation-scoped** capture handles (`start(generation)`, `stopAndClearBuffers(generation)`, `emergencyClearBuffersSync(generation)`) backed by one **non-blocking `AtomicReference` CAS `CaptureResourceReleaser` per `AttemptIdentity`** — never a single global mutable releaser! Stale cleanup can never release a newer attempt's resources. | **NO** network calls. **NO** database writes. **NO** dictionary-based autocorrection. **NO** UI references. **NO** speaker-ID claims. |
+| **`SessionCoordinator`** (`domain/session`) | Single source of truth (`StateFlow<SessionSnapshot>`); allocates monotonic `attemptSeq: Long` (`AtomicLong` per process); serializes `startSession(...)` dispatches under `commandDispatchMutex`; tracks `activeAttemptDispatchState` (`PENDING_DISPATCH` / `DISPATCHED`) to block `T15` before `A1`'s initial dispatch; drives `SessionStateMachine` (`T1`–`T15`, Hardened Option A + `T15` dispatch-failure recovery); tracks bounded `finalizedAttempts` keyed by `AttemptIdentity`; consumes `ServiceLifecycleEvent`s via `Channel.UNLIMITED` FIFO sink; runs async lookups on decoupled `lookupScope`; persists via the 3 repositories; dispatches results to `ResultPresenter`. | Must **never** call `stopForeground()`, `stopSelf()`, or `stopSelfResult()` directly. Must **never** hold `stateMutex` while issuing service commands or awaiting callbacks. Must **never** block Pause/Stop on a pending lookup job. Must **never** correlate old-attempt failures by `sessionId` alone. |
 | **`DictionaryCacheRepository`** (`data`) | Reusable definition cache CRUD + `clearCache()`. | Must **never** delete saved vocabulary or session history. |
 | **`SavedVocabularyRepository`** (`data`) | Explicitly user-saved word CRUD + offline search. | Must **never** delete session history or corrupt cached entries. |
 | **`SessionHistoryRepository`** (`data`) | `ReadingSession` lifecycle persistence + `SessionWord` event log + session deletion. | Must **never** own reusable dictionary definitions or delete saved vocabulary. |
@@ -127,15 +127,15 @@ app/src/main/java/com/wordwhisper/app/
 
 When the user taps **Pause** or **Stop** inside the ongoing notification:
 1. The `PendingIntent` (`FLAG_IMMUTABLE`) targets `ReadingSessionService` directly with `ACTION_PAUSE` or `ACTION_STOP` (carrying **`sessionId`, `attemptId`, and `attemptSeq`**).
-2. `onStartCommand()` enqueues the command into the service's **single-lane FIFO `serviceCommandChannel`** (`Channel.UNLIMITED`, processed sequentially by one coroutine on `Dispatchers.Main.immediate`) — zero concurrent teardown/start interleaving is possible even when `stopAndClearBuffers()` suspends!
+2. `onStartCommand()` enqueues the command into the service's **single-lane FIFO `serviceCommandChannel`** (`Channel.UNLIMITED`, processed sequentially by one coroutine on `Dispatchers.Main.immediate`) — zero concurrent teardown/start interleaving is possible even when `stopAndClearBuffers(generation)` suspends!
 3. When dequeued, the service validates **`ownedAttempt == AttemptIdentity(sessionId, attemptId, attemptSeq) && !isTearingDown`**. If stale/mismatched, the service **ignores the intent completely** (never touches a newer active attempt and never calls `stopSelfResult(startId)` on a stale intent's `startId`!).
 4. If matching and active, the service executes strictly in order:
    - Sets `isTearingDown = true` and `activeTeardownReason = TeardownReason.PAUSE | TeardownReason.STOP`.
    - Calls **`submitServiceEvent(PauseRequested(ownedAttempt, ts, mono))`** (or `StopRequested`).
-   - Awaits `recognitionPipeline.stopAndClearBuffers()` (delegating to the single-flight `AudioResourceReleaser`, returning `cleanupOutcome`).
+   - Awaits `activeReleaser.release()` (generation-scoped non-blocking `AtomicReference` CAS `CaptureResourceReleaser`, returning `cleanupOutcome`).
    - Calls `stopForeground(STOP_FOREGROUND_REMOVE)` and sets `isForeground = false`.
    - Calls **`submitServiceEvent(Paused(ownedAttempt, cleanupOutcome, ts, mono))`** (or `Stopped`) **strictly BEFORE** calling `stopSelfResult(startId)` and sets `terminalAckSent = true`!
-   - Clears `ownedAttempt`, `ownedStartId`, `activeTeardownReason`, and sets `isTearingDown = false`.
+   - Clears `ownedAttempt`, `ownedStartId`, `activeReleaser = null`, `activeTeardownReason`, and sets `isTearingDown = false`.
    - Calls **`stopSelfResult(startId)`** last (returns `false` safely if Android already delivered a newer `ACTION_START` with a higher `startId`).
 5. `SessionCoordinator`'s application-scoped collector consumes the events **strictly in FIFO order**:
    - `PauseRequested(identity, ts, mono)` → transitions `LISTENING → STOPPING(pending = PAUSE)` (if not already `STOPPING`), cancels/detaches `lookupScope` (never awaits it).
@@ -216,12 +216,39 @@ sealed interface ServiceLifecycleEvent {
     data class ServiceDestroyed(override val identity: AttemptIdentity, val error: SessionError, val cleanupOutcome: CleanupOutcome, override val eventTimestampEpochMs: Long?, override val eventMonotonicMs: Long?) : ServiceLifecycleEvent
 }
 
+// recognition/CaptureResourceReleaser.kt — ONE instance per AttemptIdentity (NO global mutable releaser!)
+// Non-blocking lock-free AtomicReference<ReleaseState> CAS (NO @Synchronized monitor!).
+class CaptureResourceReleaser(
+    val generation: AttemptIdentity,
+    private val releaseAction: () -> Unit
+) {
+    // IDLE -> RELEASING -> RELEASED | FAILED (never resets back to IDLE!)
+    // Non-winning caller observing RELEASING immediately sets destroyRequested=true
+    // and returns IN_FLIGHT_UNCONFIRMED without blocking or calling releaseAction().
+    fun release(): CleanupOutcome
+    val isDestroyRequested: Boolean
+}
+
 // recognition/RecognitionPipeline.kt (stub in M1; local VAD/STT in M2–M3)
 interface RecognitionPipeline {
     val events: Flow<RecognitionEvent>
-    suspend fun start()
-    suspend fun stopAndClearBuffers(): CleanupOutcome // Delegates to single-flight AudioResourceReleaser
-    fun emergencyClearBuffersSync(): CleanupOutcome     // Same single-flight AudioResourceReleaser (zero concurrent release!)
+    suspend fun start(generation: AttemptIdentity, releaser: CaptureResourceReleaser)
+    suspend fun stopAndClearBuffers(generation: AttemptIdentity): CleanupOutcome   // No-op (ALREADY_RELEASED) if stale generation!
+    fun emergencyClearBuffersSync(generation: AttemptIdentity): CleanupOutcome       // Non-blocking CAS; stale generation safe!
+}
+
+// Service-internal command channel payload (independent capture callbacks MUST enqueue CaptureFailureCmd
+// instead of submitting FatalError directly to SessionCoordinator!)
+sealed interface ServiceCommand {
+    data class StartCmd(val identity: AttemptIdentity, val startId: Int) : ServiceCommand
+    data class PauseCmd(val identity: AttemptIdentity, val startId: Int) : ServiceCommand
+    data class StopCmd(val identity: AttemptIdentity, val startId: Int) : ServiceCommand
+    data class CaptureFailureCmd(
+        val identity: AttemptIdentity,
+        val error: SessionError,
+        val eventTimestampEpochMs: Long?,
+        val eventMonotonicMs: Long?
+    ) : ServiceCommand
 }
 
 // domain/repository/DictionaryProvider.kt (interface only in M1; HTTP impl in M3)
@@ -236,10 +263,12 @@ interface SessionCoordinator {
     suspend fun requestStart(permissions: PermissionSnapshot)
     suspend fun requestPause()          // Sends command via SessionServiceController; never awaits lookupScope
     suspend fun requestResume(permissions: PermissionSnapshot) // Visible Activity only; rejects closed sessions
-    // Hardened Option A same-session supersession (T15) — allowed ONLY from STARTING or LISTENING
-    // when session is not closed, targetSessionId matches current session, activeAttempt is complete,
-    // and expectedSupersededAttempt == null (single unresolved supersession). Rejected during STOPPING
-    // with Rejected(TeardownInProgress); zero mutation, zero attemptSeq increment, zero StartCmd dispatch.
+    // Hardened Option A same-session supersession (T15) — allowed ONLY from STARTING (with
+    // activeAttemptDispatchState == DISPATCHED!) or LISTENING when session is not closed,
+    // targetSessionId matches current session, activeAttempt is complete, and
+    // expectedSupersededAttempt == null. Rejected during STOPPING (TeardownInProgress) or
+    // before A1's initial dispatch (InitialDispatchPending). Returns DispatchFailed if
+    // startSession(A2) throws post-commit (finalizes A2, triggers A1 STOP recovery).
     suspend fun requestSupersedingAttempt(targetSessionId: String, permissions: PermissionSnapshot): SupersedeRequestResult
     suspend fun requestStop()           // Idempotent; permanently closes session; never awaits lookupScope
     fun submitServiceEvent(event: ServiceLifecycleEvent) // Non-blocking trySend into Channel.UNLIMITED (non-dropping)
@@ -248,6 +277,7 @@ interface SessionCoordinator {
 sealed interface SupersedeRequestResult {
     data object Dispatched : SupersedeRequestResult
     data class Rejected(val reason: SupersedeRejectionReason) : SupersedeRequestResult
+    data class DispatchFailed(val error: SessionError) : SupersedeRequestResult
 }
 
 enum class SupersedeRejectionReason {
@@ -255,6 +285,7 @@ enum class SupersedeRejectionReason {
     InvalidState,
     SessionMismatch,
     IncompleteAttemptIdentity,
+    InitialDispatchPending,
     SupersessionAlreadyPending,
     PermissionOrVisibilityMissing
 }

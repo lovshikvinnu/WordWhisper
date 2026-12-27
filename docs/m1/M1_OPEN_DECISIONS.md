@@ -24,7 +24,7 @@
 | **M1-OD-13** | Pre-session `POST_NOTIFICATIONS`-denied disclosure UX: inline every time vs. acknowledge-once + persistent banner — *Proposed* | Persistent inline banner before Start (zero extra DataStore complexity in M1) | Product Owner | G1 (M1 start) |
 | **M1-OD-14** | Target physical Android test device specs (model, OS version, RAM, ABI, OEM skin) — *Open* | Confirm user's real phone before M1/M2 device testing | Product Owner | M1 verification / M2 start |
 | **M1-OD-15** | `reading_sessions` indeterminate/closure columns (`duration_status`, `cleanup_indeterminate`, `is_closed`) vs. minimal `ended_at_epoch_ms == null` — *Proposed* | Include explicit `duration_status`, `cleanup_indeterminate`, and `is_closed` columns from v1 | ChatGPT | G1 (M1 start) |
-| **M1-OD-16** | Independent capture-callback routing in M2+ (marshal onto `serviceCommandChannel` vs. direct `submitServiceEvent(...)` with full `AttemptIdentity`) — *Proposed* | Marshal onto `serviceCommandChannel` whenever non-blocking to maximize ordering simplicity | ChatGPT | M2 planning |
+| **M1-OD-16** | M2+ concrete `AudioRecordingCallback` / read-loop wiring into `CaptureFailureCmd` *(safety invariant already locked: NO direct `FatalError` bypassing `serviceCommandChannel`!)* — *Proposed* | Finalize exact M2 callback-to-`CaptureFailureCmd` adapter during M2 planning | ChatGPT | M2 planning |
 
 ---
 
@@ -129,9 +129,7 @@
 - **Consequences:** Three small scalar columns added to `reading_sessions` v1 (no extra tables or joins).
 - **Owner / Milestone:** ChatGPT · **G1**.
 
-### M1-OD-16 — Independent Capture-Callback Routing (M2+)
-- **Why it matters:** `AudioRecordingCallback` / hardware silencing / read-error callbacks in M2+ execute outside `serviceCommandChannel`. Unserialized emission could race with command-processor events.
-- **Options:** (A) Marshal callbacks into `serviceCommandChannel` (non-blocking `trySend`) so all service events share one serialized lane; (B) Allow direct `submitServiceEvent(...)` with full `AttemptIdentity` + timestamps and rely purely on coordinator idempotency.
-- **Recommended:** **Option A** where feasible — keeps one event-ordering lane while retaining coordinator idempotency as defense-in-depth.
-- **Consequences:** Final callback threading rules confirmed during M2 planning when `AudioRecord` is introduced.
+### M1-OD-16 — M2+ Concrete Capture-Callback Wiring Into `CaptureFailureCmd`
+- **Locked architectural safety invariant (effective now in M1):** Independent capture callbacks **MUST NEVER** call `submitServiceEvent(FatalError(...))` directly. They **must** enqueue `CaptureFailureCmd(identity, error, ts, mono)` onto `serviceCommandChannel` so the single-lane command processor releases the generation's `CaptureResourceReleaser` and clears `ownedAttempt` *before* emitting `FatalError` (eliminating the race where the coordinator finalizes `A1` while the service still owns `A1`).
+- **Remaining M2-deferred detail:** Exact adapter design for Android's `AudioRecordingCallback` and `AudioRecord.read()` error loop (non-blocking `trySend` onto `serviceCommandChannel`, timestamp source `SystemClock.elapsedRealtime()`).
 - **Owner / Milestone:** ChatGPT · **M2 planning**.

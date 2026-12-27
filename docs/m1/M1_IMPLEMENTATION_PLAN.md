@@ -66,9 +66,9 @@ SessionCoordinator           Deletion-Invariant Tests      ReadingSessionService
 |---|---|---|---|
 | 1 | **M1.1** | G1 approval + resolved toolchain ODs | Version catalog, Gradle wrapper, `compileSdk`/`targetSdk`/`minSdk`, `allowBackup="false"`, cleartext disabled |
 | 2 | **M1.2** | M1.1 | Single-module package layout, `AppContainer`, core interfaces, no prohibited permissions |
-| 3 | **M1.3** | M1.2 | Immutable domain models (`AttemptIdentity`, `CleanupOutcome`, `DurationStatus`), pure-Kotlin `SessionStateMachine` (`T1`–`T15`, Hardened Option A), old-attempt failure race & `Started(A1)`-after-`T15` rules, at-most-once finalization & duration accounting, `SessionCoordinator`, unit tests (`UT-01`–`UT-35`) |
+| 3 | **M1.3** | M1.2 | Immutable domain models (`AttemptIdentity`, `DispatchState`, `CleanupOutcome`, `DurationStatus`), pure-Kotlin `SessionStateMachine` (`T1`–`T15`, Hardened Option A, `InitialDispatchPending` guard, `T15` dispatch-failure recovery, reconciled `T2`/`T14`), serialized `CaptureFailureCmd` invariant, `SessionCoordinator`, unit tests (`UT-01`–`UT-45`) |
 | 4 | **M1.4** | M1.2 | Room v1 schema (`dictionary_cache_entries`, `saved_vocabulary_items`, `reading_sessions` incl. `is_closed`/`duration_status`/`cleanup_indeterminate`, `session_words`), DAOs, 3 repositories, `STARTING`/`LISTENING`/`STOPPING` reconciliation, migration & deletion tests (`DB-01`–`DB-10`) |
-| 5 | **M1.5** | M1.2, M1.3 | `RECORD_AUDIO` + `POST_NOTIFICATIONS` onboarding UI, pre-session notification-denied disclosure, notification channels, stub `ReadingSessionService` (single-lane queue, 7 cleanup invariants, single-flight `AudioResourceReleaser`, honest `ServiceDestroyed` `CleanupOutcome`), Pause/Stop actions |
+| 5 | **M1.5** | M1.2, M1.3 | `RECORD_AUDIO` + `POST_NOTIFICATIONS` onboarding UI, pre-session notification-denied disclosure, notification channels, stub `ReadingSessionService` (single-lane queue, 7 cleanup invariants, generation-scoped non-blocking `AtomicReference` CAS `CaptureResourceReleaser`, honest `ServiceDestroyed` `CleanupOutcome`), Pause/Stop actions |
 | 6 | **M1 Verification** | M1.3, M1.4, M1.5 | Full automated test run, emulator/device smoke tests, merged-manifest audit, M1 implementation PR |
 
 ---

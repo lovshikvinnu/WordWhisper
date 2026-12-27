@@ -55,7 +55,7 @@ Two **strictly separate** channels registered at app startup (API 26+ native; `m
 | `word_lookup_results` | Word definitions | `IMPORTANCE_DEFAULT` (or `LOW` — finalize in M4) | Silent, no vibration burst | `VISIBILITY_PRIVATE` (respects OS lock-screen privacy) | **Created in M1, unused until M4** (never wakes display, never uses `FULL_SCREEN_INTENT`). |
 
 ### Ongoing Notification Actions (M1 Stub — FIFO Two-Event Protocol)
-- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`, carrying `sessionId`, `attemptId`, and `attemptSeq`). Enqueued into the single-lane FIFO `serviceCommandChannel` (`Channel.UNLIMITED`). When dequeued, service validates `(sId, aId, seq)` match & `!isTearingDown` (stale ignored without calling `stopSelfResult(startId)`!), sets `isTearingDown = true; activeTeardownReason = TeardownReason.PAUSE`, calls **`submitServiceEvent(PauseRequested(sId, aId, seq))`** (`Channel.UNLIMITED`), awaits `stopAndClearBuffers()`, calls `stopForeground(STOP_FOREGROUND_REMOVE)`, calls **`submitServiceEvent(Paused(sId, aId, seq))`** *before* clearing owned IDs (`terminalAckSent = true`), then calls **`stopSelfResult(startId)`** last. `SessionCoordinator` observes `LISTENING → STOPPING(PAUSE) → PAUSED` in order and persists `PAUSED`.
+- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`, carrying `sessionId`, `attemptId`, and `attemptSeq`). Enqueued into the single-lane FIFO `serviceCommandChannel` (`Channel.UNLIMITED`). When dequeued, service validates `ownedAttempt == AttemptIdentity(sId, aId, seq) && !isTearingDown` (stale ignored without calling `stopSelfResult(startId)`!), sets `isTearingDown = true; activeTeardownReason = TeardownReason.PAUSE`, calls **`submitServiceEvent(PauseRequested(ownedAttempt, ts, mono))`** (`Channel.UNLIMITED`), awaits `activeReleaser.release()` (generation-scoped non-blocking CAS), calls `stopForeground(STOP_FOREGROUND_REMOVE)`, calls **`submitServiceEvent(Paused(ownedAttempt, outcome, ts, mono))`** *before* clearing owned IDs (`terminalAckSent = true`), then calls **`stopSelfResult(startId)`** last. `SessionCoordinator` observes `LISTENING → STOPPING(PAUSE) → PAUSED` in order and persists `PAUSED`.
 - **Stop action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_STOP`, carrying `sessionId`, `attemptId`, and `attemptSeq`). Same validation, single-lane serialization, and FIFO two-event protocol: **`StopRequested`** → teardown → **`Stopped`** → `terminalAckSent = true` → clear owned IDs → **`stopSelfResult(startId)`**. `SessionCoordinator` observes `LISTENING → STOPPING(STOP) → STOPPED` and persists `STOPPED` + `endedAt`.
 - **Content tap** → opens main `Activity` (`FLAG_IMMUTABLE`).
 - **NO background Resume action:** Because **Pause stops the microphone FGS**, no ongoing notification remains during `PAUSED`, and no notification action ever attempts to restart microphone capture from the background.
@@ -126,7 +126,7 @@ User taps Start/Resume in visible Activity
        if (olderAttemptStillOwned && oldSId == sessionId) {
            pendingReplacement = AttemptIdentity(sessionId, attemptId, attemptSeq)
            isTearingDown = true; activeTeardownReason = TeardownReason.SUPERSEDE
-           val outcome = stopAndClearBuffers() // Single-flight AudioResourceReleaser!
+           val outcome = activeReleaser?.release() ?: CleanupOutcome.NOT_STARTED // A1's generation-scoped CAS releaser!
            submitServiceEvent(
                AttemptSuperseded(
                    identity = AttemptIdentity(oldSId, oldAId, oldSeq),
@@ -137,19 +137,23 @@ User taps Start/Resume in visible Activity
                    eventMonotonicMs = mono
                )
            )
-           clear old IDs; activeTeardownReason = null; isTearingDown = false
+           clear old IDs; activeReleaser = null; activeTeardownReason = null; isTearingDown = false
        }
-       bind ownedAttempt = AttemptIdentity(sessionId, attemptId, attemptSeq), ownedStartId = startId
+       // Fresh CaptureResourceReleaser created per capture generation — NEVER resets A1's releaser to IDLE!
+       val newIdentity = AttemptIdentity(sessionId, attemptId, attemptSeq)
+       val newReleaser = CaptureResourceReleaser(newIdentity) { /* release A2's handle */ }
+       bind ownedAttempt = newIdentity, ownedStartId = startId, activeReleaser = newReleaser
        clear pendingReplacement; terminalAckSent = false
        try {
            ServiceCompat.startForeground(this, ID, ongoingNotification, MICROPHONE)
            isForeground = true
+           recognitionPipeline.start(newIdentity, newReleaser)
            submitServiceEvent(Started(ownedAttempt, ts, mono))
        } catch (SecurityException / ForegroundServiceStartNotAllowedException / MissingForegroundServiceTypeException) {
-           val outcome = stopAndClearBuffers() // Single-flight AudioResourceReleaser!
+           val outcome = newReleaser.release() // Generation-scoped non-blocking CAS!
            if (isForeground) { stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false }
            submitServiceEvent(StartFailed(ownedAttempt, err, outcome, ts, mono)) // BEFORE stopping!
-           terminalAckSent = true; clear ownedAttempt, pendingReplacement; activeTeardownReason = null; isTearingDown = false
+           terminalAckSent = true; clear ownedAttempt, activeReleaser, pendingReplacement; activeTeardownReason = null; isTearingDown = false
            stopSelfResult(startId)                                                 // LAST!
        }
   -> Coordinator collector validates using complete AttemptIdentity (NEVER sessionId alone!):
@@ -161,7 +165,8 @@ User taps Start/Resume in visible Activity
          -> finalize A1 once & clear expectedSupersededAttempt WITHOUT failing A2!
        - Started(A1) arriving after T15:
          -> capture A1 start timestamp if missing, do NOT promote A1, dispatch requestStop(A1)
-       - Started(A2): matches activeAttempt && STARTING -> LISTENING (persist LISTENING)
+       - Started(A2): matches activeAttempt && STARTING -> LISTENING (if expectedSupersededAttempt
+         still non-null due to OS intent reordering, finalize A1 right in T2 — 0 ms or INDETERMINATE!)
        - Stale Started: ignore transition & call serviceController.requestStop(staleIdentity)
 ```
 
@@ -178,10 +183,10 @@ Service single-lane queue (in-app command OR notification ACTION_PAUSE):
     - If matching active attempt:
         1. isTearingDown = true; activeTeardownReason = TeardownReason.PAUSE
         2. submitServiceEvent(PauseRequested(ownedAttempt, ts, mono)) // Channel.UNLIMITED (non-dropping)
-        3. val outcome = recognitionPipeline.stopAndClearBuffers()    // single-flight AudioResourceReleaser
+        3. val outcome = activeReleaser?.release() ?: NOT_STARTED   // generation-scoped CAS releaser
         4. stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false
         5. submitServiceEvent(Paused(ownedAttempt, outcome, ts, mono))// STRICTLY BEFORE stopSelfResult!
-        6. terminalAckSent = true; clear ownedAttempt; activeTeardownReason = null; isTearingDown = false
+        6. terminalAckSent = true; clear ownedAttempt, activeReleaser; activeTeardownReason = null; isTearingDown = false
         7. stopSelfResult(startId)                                    // LAST — protects queued newer ACTION_START!
 
 Coordinator collector consumes Channel.UNLIMITED (strict AttemptIdentity match):
@@ -200,10 +205,10 @@ Stop triggered from STARTING, LISTENING, STOPPING(PAUSE), PAUSED, or ERROR:
        stale -> IGNORE (never kill newer A2!)
        match -> isTearingDown = true; activeTeardownReason = TeardownReason.STOP;
                 submitServiceEvent(StopRequested(ownedAttempt, ts, mono));
-                val outcome = stopAndClearBuffers(); // single-flight AudioResourceReleaser
+                val outcome = activeReleaser?.release() ?: NOT_STARTED; // generation-scoped CAS releaser
                 stopForeground(REMOVE); isForeground = false;
                 submitServiceEvent(Stopped(ownedAttempt, outcome, ts, mono)) [BEFORE stopSelfResult!];
-                terminalAckSent = true; clear ownedAttempt; activeTeardownReason = null; isTearingDown = false;
+                terminalAckSent = true; clear ownedAttempt, activeReleaser; activeTeardownReason = null; isTearingDown = false;
                 stopSelfResult(startId) [LAST!]
   -> Coordinator collector consumes Channel.UNLIMITED (strict AttemptIdentity match):
        StopRequested -> STOPPING(STOP) (no-op if already STOPPING(STOP))
@@ -214,13 +219,13 @@ Stop triggered from STARTING, LISTENING, STOPPING(PAUSE), PAUSED, or ERROR:
 ### Revocation, Task Manager Kill & Process Death
 - **Mid-session `RECORD_AUDIO` revocation:** On Android, OS may terminate the process immediately or throw `SecurityException` on audio access. If process stays alive, service stops, cleans up, submits `FatalError(sId, aId, seq, MicPermissionRevoked)` → `ERROR`.
 - **Android Task Manager stop / OS LMK kill:** Because `onStartCommand()` returns **`START_NOT_STICKY`**, Android does **not** silently restart the microphone FGS. On next app launch, `SessionCoordinator` runs `reconcileOrphanedSessions()` and marks stuck `STARTING`/`LISTENING`/`STOPPING` rows as `ERROR(SERVICE_INTERRUPTED)` with `duration_status = INDETERMINATE` and `cleanup_indeterminate = 1`.
-- **Service-destroy safety net (ALL 5 cases + single-flight releaser — see [`M1_DOMAIN_AND_SESSION_DESIGN.md`](M1_DOMAIN_AND_SESSION_DESIGN.md) §6):** `ReadingSessionService.onDestroy()` **always** sets `isDestroyed = true` and invokes the serialized single-flight `recognitionPipeline.emergencyClearBuffersSync()` (zero concurrent native release with a suspended `stopAndClearBuffers()`!).
+- **Service-destroy safety net (ALL 5 cases + generation-scoped non-blocking CAS releaser — see [`M1_DOMAIN_AND_SESSION_DESIGN.md`](M1_DOMAIN_AND_SESSION_DESIGN.md) §6):** `ReadingSessionService.onDestroy()` **always** sets `isDestroyed = true` and invokes the generation-scoped non-blocking `AtomicReference` CAS `activeReleaser?.release()` (never blocks on a monitor, never overlaps native release, never touches a newer generation!).
   - **`ServiceDestroyed` ≠ proof of cleanup:** `ServiceDestroyed` proves hardware release **only** when `cleanupOutcome ∈ {RELEASED, ALREADY_RELEASED, NOT_STARTED}`. If `cleanupOutcome ∈ {FAILED, IN_FLIGHT_UNCONFIRMED}`, the coordinator records `cleanup_indeterminate = true` and `duration_status = INDETERMINATE`.
-  - **Mid-supersession (`TeardownReason.SUPERSEDE`):** Emits **no** misleading `Stopped(old)`; submits `ServiceDestroyed(oldAttempt, ServiceInterrupted, outcome, ts)` (clears `expectedSupersededAttempt` honestly) and `ServiceDestroyed(pendingReplacement, ServiceInterrupted, ...)` so `STARTING(A2)` transitions cleanly to `ERROR(ServiceInterrupted)`.
-  - **Mid-ordinary teardown (`PAUSE`/`STOP`):** Submits exactly one `Paused`/`Stopped` carrying the exact `cleanupOutcome` & timestamp.
-  - **Queued `StartCmd`s & non-guaranteed async work:** Closes `serviceCommandChannel`, drains unexecuted queued `StartCmd`s submitting `ServiceDestroyed(cmdAttempt, ServiceInterrupted, NOT_STARTED, ts)`, and cancels `serviceScope` without relying on any suspending coroutine finishing after `onDestroy()`.
+  - **Mid-supersession (`TeardownReason.SUPERSEDE`):** Emits **no** misleading `Stopped(old)`; submits `ServiceDestroyed(oldAttempt, ServiceInterrupted, outcome, ts, mono)` and `ServiceDestroyed(pendingReplacement, ServiceInterrupted, ...)`. If the user had already requested `Stop` while `A2` was `STARTING` (`STOPPING(STOP)` with `pendingTerminalError == null`), `T12` preserves Stop intent → **`STOPPED` (`isClosed = true`)** with `lastError = ServiceInterrupted`; otherwise `ERROR(ServiceInterrupted)`.
+  - **Mid-ordinary teardown (`PAUSE`/`STOP`) or `FAILURE`:** Submits exactly one `Paused`/`Stopped`/`FatalError` carrying the exact `cleanupOutcome` & timestamp.
+  - **Queued `StartCmd`s & non-guaranteed async work:** Closes `serviceCommandChannel`, drains unexecuted queued `StartCmd`s submitting `ServiceDestroyed(cmdIdentity, ServiceInterrupted, NOT_STARTED, ts, mono)`, and cancels `serviceScope` without relying on any suspending coroutine finishing after `onDestroy()`.
   - **Already-buffered events & privacy:** `AppContainer`'s `Channel.UNLIMITED` outlives the service; coordinator's at-most-once `finalizedAttempts` set prevents double-finalization. Hardware release and `stopForeground(REMOVE)` execute regardless of event-delivery success.
-  - **Independent capture callbacks (M2+):** FIFO ordering applies only inside the single-lane command processor — independent capture callbacks either marshal onto `serviceCommandChannel` or carry full `AttemptIdentity` + timestamps and rely on coordinator idempotency.
+  - **Serialized capture failures (M2+ invariant):** Independent capture callbacks **MUST NEVER** submit `FatalError` directly to the coordinator — they **must** enqueue `CaptureFailureCmd(identity, err, ts, mono)` onto `serviceCommandChannel` so the single-lane command processor releases resources and clears `ownedAttempt` *before* emitting `FatalError`!
 
 ---
 

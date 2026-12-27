@@ -132,7 +132,7 @@ How should `saved_vocabulary_items` retain definitions when the user clears `dic
 | `duration_status` | `TEXT` | `NOT NULL DEFAULT 'KNOWN'` | `KNOWN` or `INDETERMINATE` (marked `INDETERMINATE` if any attempt had missing timestamps or unconfirmed/failed cleanup — see **`M1-OD-15`**) |
 | `cleanup_indeterminate` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` if any teardown/destruction returned `FAILED` or `IN_FLIGHT_UNCONFIRMED` (or row orphaned at process kill) |
 | `words_accepted_count` | `INTEGER` | `NOT NULL DEFAULT 0` | Count of accepted words logged in session |
-| `last_error_code` | `TEXT` | `NULL` | Typed error code (no PII / no ambient transcript) |
+| `last_error_code` | `TEXT` | `NULL` | Typed error code (no PII / no ambient transcript; also set to `SERVICE_INTERRUPTED` if user `Stop` raced with `onDestroy()` so `state = STOPPED, is_closed = 1` still records the interruption honestly) |
 
 - **Indexes:** Index on `started_at_epoch_ms DESC`; index on `state` (fast cold-launch reconciliation of orphaned `STARTING`/`LISTENING`/`STOPPING` rows).
 
