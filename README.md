@@ -20,6 +20,17 @@ Stopping mid-chapter to pick up your phone, unlock it, open a browser, and type 
 
 ---
 
+## Screenshots
+
+*Captured from a physical Android 16 (`arm64-v8a`) device running WordWhisper v1.0.0.*
+
+| Reading | Saved Vocabulary | History | Settings |
+| :---: | :---: | :---: | :---: |
+| ![Reading Session screen showing ephemeral definition](assets/screenshots/home.png) | ![Saved Vocabulary screen with five saved words](assets/screenshots/saved-vocabulary.png) | ![Reading Session History screen with expanded session](assets/screenshots/reading-history.png) | ![Settings screen showing display, voice, and export controls](assets/screenshots/settings.png) |
+| Minimal reading hub with listening control, pill search, and serif definition card. | Searchable saved words with one-tap CSV/Markdown export in the top bar. | Date-grouped reading sessions with expandable word lists and quick save toggles. | Overlay permission, display toggles, noisy-room trigger prefix, and export options. |
+
+---
+
 ## How It Works
 
 ```mermaid
