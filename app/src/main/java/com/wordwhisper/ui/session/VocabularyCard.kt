@@ -11,10 +11,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -23,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -43,6 +44,8 @@ fun VocabularyCard(
 ) {
     ElevatedCard(
         modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
         colors = CardDefaults.elevatedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
@@ -50,7 +53,7 @@ fun VocabularyCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -61,7 +64,7 @@ fun VocabularyCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = definition.word,
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.displaySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     if (!definition.heardAs.isNullOrBlank()) {
@@ -72,45 +75,42 @@ fun VocabularyCard(
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
-                    if (!definition.phonetic.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
+                    val meta = listOfNotNull(
+                        definition.phonetic?.takeIf { it.isNotBlank() },
+                        definition.partOfSpeech?.takeIf { it.isNotBlank() },
+                    ).joinToString(" · ")
+                    if (meta.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = definition.phonetic,
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = meta,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
 
-                SuggestionChip(
-                    onClick = {},
-                    enabled = false,
-                    label = {
-                        Text(
-                            text = when (definition.source) {
-                                DefinitionSource.CACHED -> "Cached"
-                                DefinitionSource.OFFLINE_DICTIONARY -> "Offline dictionary"
-                                DefinitionSource.ONLINE -> "Fetched online"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    },
-                )
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = when (definition.source) {
+                            DefinitionSource.CACHED -> "Cached"
+                            DefinitionSource.OFFLINE_DICTIONARY -> "Offline dictionary"
+                            DefinitionSource.ONLINE -> "Fetched online"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                }
             }
 
-            if (!definition.partOfSpeech.isNullOrBlank()) {
-                AssistChip(
-                    onClick = {},
-                    label = {
-                        Text(
-                            text = definition.partOfSpeech,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    },
-                )
-            }
-
-            HorizontalDivider()
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+            )
 
             Text(
                 text = definition.definition,
@@ -147,14 +147,17 @@ fun VocabularyCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
                 if (isSaved) {
-                    FilledTonalButton(onClick = onToggleSave) {
+                    FilledTonalButton(
+                        onClick = onToggleSave,
+                        shape = RoundedCornerShape(50),
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Bookmark,
                             contentDescription = null,
@@ -164,7 +167,10 @@ fun VocabularyCard(
                         Text("Saved")
                     }
                 } else {
-                    Button(onClick = onToggleSave) {
+                    Button(
+                        onClick = onToggleSave,
+                        shape = RoundedCornerShape(50),
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.BookmarkBorder,
                             contentDescription = null,

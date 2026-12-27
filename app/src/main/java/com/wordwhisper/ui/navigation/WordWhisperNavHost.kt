@@ -1,11 +1,17 @@
 package com.wordwhisper.ui.navigation
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -15,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -30,6 +37,10 @@ import com.wordwhisper.ui.saved.SavedVocabularyScreen
 import com.wordwhisper.ui.saved.SavedVocabularyViewModel
 import com.wordwhisper.ui.session.ReadingSessionScreen
 import com.wordwhisper.ui.session.ReadingSessionViewModel
+import com.wordwhisper.ui.settings.SettingsScreen
+import com.wordwhisper.ui.settings.SettingsViewModel
+
+private const val ROUTE_SETTINGS = "settings"
 
 private enum class WordWhisperDestination(
     val route: String,
@@ -46,33 +57,40 @@ fun WordWhisperNavHost(container: AppContainer) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val showBottomBar = currentDestination?.route != ROUTE_SETTINGS
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar {
-                WordWhisperDestination.entries.forEach { destination ->
-                    val selected = currentDestination?.hierarchy?.any {
-                        it.route == destination.route
-                    } == true
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = {
-                            navController.navigate(destination.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
+            if (showBottomBar) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    tonalElevation = 0.dp,
+                ) {
+                    WordWhisperDestination.entries.forEach { destination ->
+                        val selected = currentDestination?.hierarchy?.any {
+                            it.route == destination.route
+                        } == true
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(destination.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
                                 }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = destination.icon,
-                                contentDescription = stringResource(destination.labelRes),
-                            )
-                        },
-                        label = { Text(stringResource(destination.labelRes)) },
-                    )
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = destination.icon,
+                                    contentDescription = stringResource(destination.labelRes),
+                                )
+                            },
+                            label = { Text(stringResource(destination.labelRes)) },
+                        )
+                    }
                 }
             }
         },
@@ -81,6 +99,10 @@ fun WordWhisperNavHost(container: AppContainer) {
             navController = navController,
             startDestination = WordWhisperDestination.READING.route,
             modifier = Modifier.padding(innerPadding),
+            enterTransition = { fadeIn(tween(220)) },
+            exitTransition = { fadeOut(tween(180)) },
+            popEnterTransition = { fadeIn(tween(220)) },
+            popExitTransition = { fadeOut(tween(180)) },
         ) {
             composable(WordWhisperDestination.READING.route) {
                 val sessionViewModel: ReadingSessionViewModel = viewModel(
@@ -93,7 +115,10 @@ fun WordWhisperNavHost(container: AppContainer) {
                         displayPreferences = container.displayPreferences,
                     ),
                 )
-                ReadingSessionScreen(viewModel = sessionViewModel)
+                ReadingSessionScreen(
+                    viewModel = sessionViewModel,
+                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
+                )
             }
 
             composable(WordWhisperDestination.SAVED.route) {
@@ -116,6 +141,31 @@ fun WordWhisperNavHost(container: AppContainer) {
                     ),
                 )
                 HistoryScreen(viewModel = historyViewModel)
+            }
+
+            composable(
+                route = ROUTE_SETTINGS,
+                enterTransition = {
+                    slideInHorizontally(tween(240)) { it / 4 } + fadeIn(tween(220))
+                },
+                exitTransition = {
+                    slideOutHorizontally(tween(200)) { it / 4 } + fadeOut(tween(160))
+                },
+                popEnterTransition = { fadeIn(tween(220)) },
+                popExitTransition = {
+                    slideOutHorizontally(tween(220)) { it / 4 } + fadeOut(tween(180))
+                },
+            ) {
+                val settingsViewModel: SettingsViewModel = viewModel(
+                    factory = SettingsViewModel.factory(
+                        displayPreferences = container.displayPreferences,
+                        observeSavedWordsUseCase = container.observeSavedWordsUseCase,
+                    ),
+                )
+                SettingsScreen(
+                    viewModel = settingsViewModel,
+                    onBack = { navController.popBackStack() },
+                )
             }
         }
     }

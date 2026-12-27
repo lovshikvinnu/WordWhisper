@@ -1,13 +1,26 @@
 package com.wordwhisper.ui.session
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +35,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -32,8 +47,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
@@ -43,51 +57,36 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.wordwhisper.data.local.DisplaySettings
 import com.wordwhisper.domain.model.SessionState
 import com.wordwhisper.service.ReadingSessionService
 
 @Composable
 fun ReadingSessionScreen(
     viewModel: ReadingSessionViewModel,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val keyboardController = LocalSoftwareKeyboardController.current
-
-    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasOverlayPermission = Settings.canDrawOverlays(context)
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     val requiredPermissions = buildList {
         add(Manifest.permission.RECORD_AUDIO)
@@ -140,424 +139,395 @@ fun ReadingSessionScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SessionControlsCard(
-            sessionState = uiState.sessionState,
-            sessionErrorMessage = uiState.sessionErrorMessage,
-            lastSpokenWord = uiState.lastSpokenWord,
-            onStartOrResume = onStartOrResumeClicked,
-            onPause = { ReadingSessionService.pause(context) },
-            onStop = { ReadingSessionService.stop(context) },
-            onDismissError = viewModel::onClearSessionError,
-        )
-
-        DisplaySettingsCard(
-            hasOverlayPermission = hasOverlayPermission,
-            settings = uiState.displaySettings,
-            onOpenOverlaySettings = {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${context.packageName}"),
-                )
-                runCatching { context.startActivity(intent) }
-            },
-            onFloatingCardChanged = viewModel::onSetFloatingCardEnabled,
-            onLockScreenNotificationsChanged = viewModel::onSetLockScreenNotificationsEnabled,
-            onRequireTriggerPrefixChanged = viewModel::onSetRequireTriggerPrefix,
-        )
-
-        LookupSection(
-            query = uiState.query,
-            isLoading = uiState.isLoading,
-            onQueryChanged = viewModel::onQueryChanged,
-            onLookup = {
-                keyboardController?.hide()
-                viewModel.onLookupWord()
-            },
-        )
-
-        when {
-            uiState.isLoading -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
-            }
-
-            uiState.errorMessage != null -> {
-                StatusMessageCard(
-                    text = uiState.errorMessage!!,
-                    isError = true,
-                    onRetry = viewModel::onLookupWord,
-                )
-            }
-
-            uiState.infoMessage != null -> {
-                StatusMessageCard(
-                    text = uiState.infoMessage!!,
-                    isError = false,
-                    suggestions = uiState.notFoundSuggestions,
-                    onSuggestionClick = viewModel::onSuggestionSelected,
-                )
-            }
-
-            uiState.currentDefinition != null -> {
-                VocabularyCard(
-                    definition = uiState.currentDefinition!!,
-                    isSaved = uiState.isCurrentWordSaved,
-                    onToggleSave = viewModel::onToggleSaveCurrentWord,
-                    onSuggestionClick = viewModel::onSuggestionSelected,
-                )
-            }
-
-            else -> {
-                StatusMessageCard(
-                    text = "Start a hands-free reading session above, or type a word to test cache-first lookups.",
-                    isError = false,
+        // Minimal top bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "WordWhisper",
+                style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            IconButton(onClick = onOpenSettings) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
-    }
-}
 
-@Composable
-private fun SessionControlsCard(
-    sessionState: SessionState,
-    sessionErrorMessage: String?,
-    lastSpokenWord: String?,
-    onStartOrResume: () -> Unit,
-    onPause: () -> Unit,
-    onStop: () -> Unit,
-    onDismissError: () -> Unit,
-) {
-    val (label, badgeColor, badgeTextColor) = when (sessionState) {
-        SessionState.IDLE -> Triple(
-            "Idle",
-            MaterialTheme.colorScheme.surfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        SessionState.LISTENING -> Triple(
-            "Listening",
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.onPrimaryContainer,
-        )
-        SessionState.PAUSED -> Triple(
-            "Paused",
-            MaterialTheme.colorScheme.secondaryContainer,
-            MaterialTheme.colorScheme.onSecondaryContainer,
-        )
-        SessionState.STOPPED -> Triple(
-            "Stopped",
-            MaterialTheme.colorScheme.surfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        SessionState.ERROR -> Triple(
-            "Error",
-            MaterialTheme.colorScheme.errorContainer,
-            MaterialTheme.colorScheme.onErrorContainer,
-        )
-    }
+        Spacer(modifier = Modifier.height(20.dp))
 
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        // Centered calm listening hero control
+        ListeningHeroControl(
+            sessionState = uiState.sessionState,
+            lastSpokenWord = uiState.lastSpokenWord,
+            onHeroClick = {
+                when (uiState.sessionState) {
+                    SessionState.LISTENING -> ReadingSessionService.pause(context)
+                    else -> onStartOrResumeClicked()
+                }
+            },
+            onPauseOrResume = {
+                if (uiState.sessionState == SessionState.LISTENING) {
+                    ReadingSessionService.pause(context)
+                } else {
+                    onStartOrResumeClicked()
+                }
+            },
+            onStop = { ReadingSessionService.stop(context) },
+        )
+
+        AnimatedVisibility(
+            visible = uiState.sessionState == SessionState.ERROR && !uiState.sessionErrorMessage.isNullOrBlank(),
+            enter = fadeIn(tween(220)) + slideInVertically { -it / 4 },
+            exit = fadeOut(tween(180)) + slideOutVertically { -it / 4 },
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp),
             ) {
-                Text(
-                    text = "Reading Session",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = badgeColor,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = badgeTextColor,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        text = uiState.sessionErrorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
                     )
-                }
-            }
-
-            Text(
-                text = "Audio stays strictly in memory on-device (Silero VAD + sherpa-onnx Whisper). " +
-                    "Microphone is released immediately when paused or stopped.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (!lastSpokenWord.isNullOrBlank()) {
-                AssistChip(
-                    onClick = {},
-                    leadingIcon = {
+                    IconButton(onClick = viewModel::onClearSessionError) {
                         Icon(
-                            imageVector = Icons.Filled.Mic,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Dismiss error",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
                         )
-                    },
-                    label = { Text("Last heard: $lastSpokenWord") },
-                )
-            }
-
-            if (sessionState == SessionState.ERROR && !sessionErrorMessage.isNullOrBlank()) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = sessionErrorMessage,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = onDismissError) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Dismiss error",
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                        }
                     }
                 }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val canStart = sessionState != SessionState.LISTENING
-                val canPause = sessionState == SessionState.LISTENING
-                val canStop = sessionState == SessionState.LISTENING || sessionState == SessionState.PAUSED
+        Spacer(modifier = Modifier.height(26.dp))
 
-                Button(
-                    onClick = onStartOrResume,
-                    enabled = canStart,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (sessionState == SessionState.PAUSED) "Resume" else "Start")
+        // Minimal pill-shaped manual lookup search bar
+        OutlinedTextField(
+            value = uiState.query,
+            onValueChange = viewModel::onQueryChanged,
+            placeholder = {
+                Text(
+                    text = "Look up a word manually…",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(28.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+            ),
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            trailingIcon = {
+                if (uiState.query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { viewModel.onQueryChanged("") },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Clear",
+                        )
+                    }
+                }
+            },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = {
+                    keyboardController?.hide()
+                    viewModel.onLookupWord()
+                },
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // Smooth animated vocabulary card / feedback area
+        AnimatedContent(
+            targetState = when {
+                uiState.isLoading -> ResultSlot.LOADING
+                uiState.errorMessage != null -> ResultSlot.ERROR
+                uiState.infoMessage != null -> ResultSlot.INFO
+                uiState.currentDefinition != null -> ResultSlot.DEFINITION
+                else -> ResultSlot.IDLE
+            },
+            transitionSpec = {
+                (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 12 }) togetherWith
+                    (fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 16 })
+            },
+            label = "LookupResultTransition",
+            modifier = Modifier.fillMaxWidth(),
+        ) { slot ->
+            when (slot) {
+                ResultSlot.LOADING -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(30.dp),
+                            strokeWidth = 2.5.dp,
+                        )
+                    }
                 }
 
+                ResultSlot.ERROR -> {
+                    StatusMessageCard(
+                        text = uiState.errorMessage.orEmpty(),
+                        isError = true,
+                        onRetry = viewModel::onLookupWord,
+                    )
+                }
+
+                ResultSlot.INFO -> {
+                    StatusMessageCard(
+                        text = uiState.infoMessage.orEmpty(),
+                        isError = false,
+                        suggestions = uiState.notFoundSuggestions,
+                        onSuggestionClick = viewModel::onSuggestionSelected,
+                    )
+                }
+
+                ResultSlot.DEFINITION -> {
+                    uiState.currentDefinition?.let { def ->
+                        VocabularyCard(
+                            definition = def,
+                            isSaved = uiState.isCurrentWordSaved,
+                            onToggleSave = viewModel::onToggleSaveCurrentWord,
+                            onSuggestionClick = viewModel::onSuggestionSelected,
+                        )
+                    }
+                }
+
+                ResultSlot.IDLE -> {
+                    Text(
+                        text = "Tap the mic above and say a word while reading,\nor search above to test offline lookups.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 28.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+private enum class ResultSlot {
+    LOADING,
+    ERROR,
+    INFO,
+    DEFINITION,
+    IDLE,
+}
+
+@Composable
+private fun ListeningHeroControl(
+    sessionState: SessionState,
+    lastSpokenWord: String?,
+    onHeroClick: () -> Unit,
+    onPauseOrResume: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val isListening = sessionState == SessionState.LISTENING
+    val isPaused = sessionState == SessionState.PAUSED
+    val isActiveOrPaused = isListening || isPaused
+
+    val containerColor by animateColorAsState(
+        targetValue = when (sessionState) {
+            SessionState.LISTENING -> MaterialTheme.colorScheme.primary
+            SessionState.PAUSED -> MaterialTheme.colorScheme.secondaryContainer
+            SessionState.ERROR -> MaterialTheme.colorScheme.errorContainer
+            else -> MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = tween(280),
+        label = "HeroContainerColor",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when (sessionState) {
+            SessionState.LISTENING -> MaterialTheme.colorScheme.onPrimary
+            SessionState.PAUSED -> MaterialTheme.colorScheme.onSecondaryContainer
+            SessionState.ERROR -> MaterialTheme.colorScheme.onErrorContainer
+            else -> MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = tween(280),
+        label = "HeroContentColor",
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "PulseTransition")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "PulseScale",
+    )
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 0.04f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1_400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "PulseAlpha",
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(136.dp),
+        ) {
+            if (isListening) {
+                Box(
+                    modifier = Modifier
+                        .size(104.dp)
+                        .scale(pulseScale)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha)),
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = containerColor,
+                shadowElevation = if (isListening) 6.dp else 2.dp,
+                modifier = Modifier
+                    .size(100.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onHeroClick),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = when (sessionState) {
+                            SessionState.LISTENING -> Icons.Filled.Mic
+                            SessionState.PAUSED -> Icons.Filled.PlayArrow
+                            else -> Icons.Filled.Mic
+                        },
+                        contentDescription = when (sessionState) {
+                            SessionState.LISTENING -> "Pause reading session"
+                            SessionState.PAUSED -> "Resume reading session"
+                            else -> "Start reading session"
+                        },
+                        tint = contentColor,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+            }
+        }
+
+        AnimatedContent(
+            targetState = when (sessionState) {
+                SessionState.LISTENING -> "Listening on-device"
+                SessionState.PAUSED -> "Paused — mic released"
+                SessionState.ERROR -> "Attention needed"
+                SessionState.STOPPED -> "Session ended"
+                SessionState.IDLE -> "Tap to start reading"
+            },
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+            label = "HeroStatusText",
+        ) { statusText ->
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (sessionState == SessionState.ERROR) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isActiveOrPaused,
+            enter = fadeIn(tween(200)) + slideInVertically { -it / 3 },
+            exit = fadeOut(tween(160)) + slideOutVertically { -it / 3 },
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 FilledTonalButton(
-                    onClick = onPause,
-                    enabled = canPause,
-                    modifier = Modifier.weight(1f),
+                    onClick = onPauseOrResume,
+                    shape = RoundedCornerShape(50),
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Pause,
+                        imageVector = if (isListening) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Pause")
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isListening) "Pause" else "Resume")
                 }
 
                 OutlinedButton(
                     onClick = onStop,
-                    enabled = canStop,
-                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(50),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Stop,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text("Stop")
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun DisplaySettingsCard(
-    hasOverlayPermission: Boolean,
-    settings: DisplaySettings,
-    onOpenOverlaySettings: () -> Unit,
-    onFloatingCardChanged: (Boolean) -> Unit,
-    onLockScreenNotificationsChanged: (Boolean) -> Unit,
-    onRequireTriggerPrefixChanged: (Boolean) -> Unit,
-) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        AnimatedVisibility(
+            visible = !lastSpokenWord.isNullOrBlank(),
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(150)),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainer,
             ) {
                 Text(
-                    text = "Display Settings",
-                    style = MaterialTheme.typography.titleMedium,
+                    text = "Last heard: ${lastSpokenWord.orEmpty()}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 )
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = if (hasOverlayPermission) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                ) {
-                    Text(
-                        text = if (hasOverlayPermission) "Overlay granted" else "Overlay not granted",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (hasOverlayPermission) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            if (!hasOverlayPermission) {
-                OutlinedButton(
-                    onClick = onOpenOverlaySettings,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Grant Overlay Permission")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Floating card (screen on)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = settings.floatingCardEnabled,
-                    onCheckedChange = onFloatingCardChanged,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Lock-screen notifications (screen off)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Switch(
-                    checked = settings.lockScreenNotificationsEnabled,
-                    onCheckedChange = onLockScreenNotificationsChanged,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Require 'meaning' prefix",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        text = "Noisy rooms: say \"meaning <word>\"",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = settings.requireTriggerPrefix,
-                    onCheckedChange = onRequireTriggerPrefixChanged,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun LookupSection(
-    query: String,
-    isLoading: Boolean,
-    onQueryChanged: (String) -> Unit,
-    onLookup: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "Manual Lookup (fallback)",
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChanged,
-                placeholder = { Text("e.g. ephemeral") },
-                singleLine = true,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = null,
-                    )
-                },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChanged("") }) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Clear",
-                            )
-                        }
-                    }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onLookup() }),
-                modifier = Modifier.weight(1f),
-            )
-
-            Button(
-                onClick = onLookup,
-                enabled = !isLoading,
-                modifier = Modifier.height(56.dp),
-            ) {
-                Text("Lookup")
             }
         }
     }
@@ -575,7 +545,7 @@ private fun StatusMessageCard(
     val containerColor = if (isError) {
         MaterialTheme.colorScheme.errorContainer
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        MaterialTheme.colorScheme.surfaceContainerLow
     }
     val contentColor = if (isError) {
         MaterialTheme.colorScheme.onErrorContainer
@@ -585,12 +555,14 @@ private fun StatusMessageCard(
 
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.elevatedCardColors(containerColor = containerColor),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
@@ -619,7 +591,10 @@ private fun StatusMessageCard(
                 }
             }
             if (isError && onRetry != null) {
-                OutlinedButton(onClick = onRetry) {
+                OutlinedButton(
+                    onClick = onRetry,
+                    shape = RoundedCornerShape(50),
+                ) {
                     Text("Retry")
                 }
             }
