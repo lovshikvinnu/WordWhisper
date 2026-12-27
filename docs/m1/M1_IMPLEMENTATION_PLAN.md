@@ -66,9 +66,9 @@ SessionCoordinator           Deletion-Invariant Tests      ReadingSessionService
 |---|---|---|---|
 | 1 | **M1.1** | G1 approval + resolved toolchain ODs | Version catalog, Gradle wrapper, `compileSdk`/`targetSdk`/`minSdk`, `allowBackup="false"`, cleartext disabled |
 | 2 | **M1.2** | M1.1 | Single-module package layout, `AppContainer`, core interfaces, no prohibited permissions |
-| 3 | **M1.3** | M1.2 | Immutable domain models, pure-Kotlin `SessionStateMachine`, `SessionCoordinator`, unit tests |
-| 4 | **M1.4** | M1.2 | Room v1 schema (`dictionary_cache_entries`, `saved_vocabulary_items`, `reading_sessions`, `session_words`), DAOs, 3 repositories, migration & deletion tests |
-| 5 | **M1.5** | M1.2, M1.3 | `RECORD_AUDIO` + `POST_NOTIFICATIONS` onboarding UI, pre-session notification-denied disclosure, notification channels, stub `ReadingSessionService` (no STT), Pause/Stop actions |
+| 3 | **M1.3** | M1.2 | Immutable domain models (`AttemptIdentity`, `CleanupOutcome`, `DurationStatus`), pure-Kotlin `SessionStateMachine` (`T1`–`T15`, Hardened Option A), old-attempt failure race & `Started(A1)`-after-`T15` rules, at-most-once finalization & duration accounting, `SessionCoordinator`, unit tests (`UT-01`–`UT-35`) |
+| 4 | **M1.4** | M1.2 | Room v1 schema (`dictionary_cache_entries`, `saved_vocabulary_items`, `reading_sessions` incl. `is_closed`/`duration_status`/`cleanup_indeterminate`, `session_words`), DAOs, 3 repositories, `STARTING`/`LISTENING`/`STOPPING` reconciliation, migration & deletion tests (`DB-01`–`DB-10`) |
+| 5 | **M1.5** | M1.2, M1.3 | `RECORD_AUDIO` + `POST_NOTIFICATIONS` onboarding UI, pre-session notification-denied disclosure, notification channels, stub `ReadingSessionService` (single-lane queue, 7 cleanup invariants, single-flight `AudioResourceReleaser`, honest `ServiceDestroyed` `CleanupOutcome`), Pause/Stop actions |
 | 6 | **M1 Verification** | M1.3, M1.4, M1.5 | Full automated test run, emulator/device smoke tests, merged-manifest audit, M1 implementation PR |
 
 ---
@@ -77,7 +77,7 @@ SessionCoordinator           Deletion-Invariant Tests      ReadingSessionService
 
 | Phase 0 ID | M1 Work Package | M1 Coverage Summary |
 |---|---|---|
-| `FR-01` | M1.3, M1.5 | Explicit canonical state machine (`IDLE`, `STARTING`, `LISTENING`, `PAUSED`, `STOPPING`, `STOPPED`, `ERROR`), idempotent Stop, Stop-FGS-on-Pause, foreground-only Resume, non-blocking network decoupling |
+| `FR-01` | M1.3, M1.5 | Explicit canonical 7-state machine (`T1`–`T15`, Hardened Option A: `STOPPING` uninterruptible barrier, single unresolved supersession, old-attempt failure isolation, at-most-once finalization & duration accounting, permanent closure on `STOPPED`), idempotent Stop, Stop-FGS-on-Pause, foreground-only Resume, non-blocking network decoupling |
 | `FR-02` | M1.5 | Manifest declarations (`foregroundServiceType="microphone"`, `FOREGROUND_SERVICE_MICROPHONE`, `RECORD_AUDIO`), `startForeground()` contract, no `BOOT_COMPLETED`, API 33+ drawer vs. Task Manager distinction |
 | `FR-03` | M1.2, M1.3 | Replaceable recognition interfaces only (no engine/model yet); ambient/false-positive caveat preserved in domain contract & test strategy |
 | `FR-04` | M1.2, M1.3 | Recognition event contract carries nullable `confidence: Float?`; no dictionary-based autocorrection |

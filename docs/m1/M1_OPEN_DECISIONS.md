@@ -23,6 +23,8 @@
 | **M1-OD-12** | Whether `M1` declares `INTERNET` / `ACCESS_NETWORK_STATE` early or waits until M3 — *Proposed* | Defer declaring to M3 (least privilege in M1) | ChatGPT | G1 (M1 start) |
 | **M1-OD-13** | Pre-session `POST_NOTIFICATIONS`-denied disclosure UX: inline every time vs. acknowledge-once + persistent banner — *Proposed* | Persistent inline banner before Start (zero extra DataStore complexity in M1) | Product Owner | G1 (M1 start) |
 | **M1-OD-14** | Target physical Android test device specs (model, OS version, RAM, ABI, OEM skin) — *Open* | Confirm user's real phone before M1/M2 device testing | Product Owner | M1 verification / M2 start |
+| **M1-OD-15** | `reading_sessions` indeterminate/closure columns (`duration_status`, `cleanup_indeterminate`, `is_closed`) vs. minimal `ended_at_epoch_ms == null` — *Proposed* | Include explicit `duration_status`, `cleanup_indeterminate`, and `is_closed` columns from v1 | ChatGPT | G1 (M1 start) |
+| **M1-OD-16** | Independent capture-callback routing in M2+ (marshal onto `serviceCommandChannel` vs. direct `submitServiceEvent(...)` with full `AttemptIdentity`) — *Proposed* | Marshal onto `serviceCommandChannel` whenever non-blocking to maximize ordering simplicity | ChatGPT | M2 planning |
 
 ---
 
@@ -119,3 +121,17 @@
 - **Options:** Record Product Owner's primary phone (model, OEM skin, Android API level, RAM, CPU ABI) plus any secondary test device.
 - **Recommended:** Provide specs before M1 verification / M2 planning begins.
 - **Owner / Milestone:** Product Owner · **M1 verification / M2 start**.
+
+### M1-OD-15 — Indeterminate Duration & Permanent Closure Columns in `reading_sessions`
+- **Why it matters:** Phase 0 Room proposals did not explicitly model unconfirmed hardware cleanup or missing termination timestamps during abrupt `onDestroy()` / OS kills, nor permanent closure after `STOPPED`.
+- **Options:** (A) Include explicit `is_closed`, `duration_status` (`KNOWN` | `INDETERMINATE`), and `cleanup_indeterminate` columns in v1 schema; (B) Infer closure from `state == 'STOPPED'` and indeterminacy from `ended_at_epoch_ms == null`.
+- **Recommended:** **Option A** — prevents conflating active/paused `ended_at_epoch_ms == null` with indeterminate crash/cleanup failure and keeps SQL queries unambiguous.
+- **Consequences:** Three small scalar columns added to `reading_sessions` v1 (no extra tables or joins).
+- **Owner / Milestone:** ChatGPT · **G1**.
+
+### M1-OD-16 — Independent Capture-Callback Routing (M2+)
+- **Why it matters:** `AudioRecordingCallback` / hardware silencing / read-error callbacks in M2+ execute outside `serviceCommandChannel`. Unserialized emission could race with command-processor events.
+- **Options:** (A) Marshal callbacks into `serviceCommandChannel` (non-blocking `trySend`) so all service events share one serialized lane; (B) Allow direct `submitServiceEvent(...)` with full `AttemptIdentity` + timestamps and rely purely on coordinator idempotency.
+- **Recommended:** **Option A** where feasible — keeps one event-ordering lane while retaining coordinator idempotency as defense-in-depth.
+- **Consequences:** Final callback threading rules confirmed during M2 planning when `AudioRecord` is introduced.
+- **Owner / Milestone:** ChatGPT · **M2 planning**.

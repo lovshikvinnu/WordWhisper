@@ -42,7 +42,10 @@ erDiagram
         int started_at_epoch_ms
         int ended_at_epoch_ms "nullable"
         string state
+        int is_closed "1 once STOPPED"
         int active_duration_ms
+        string duration_status "KNOWN | INDETERMINATE"
+        int cleanup_indeterminate "1 if unconfirmed/failed"
         int words_accepted_count
         string last_error_code "nullable"
     }
@@ -122,13 +125,16 @@ How should `saved_vocabulary_items` retain definitions when the user clears `dic
 |---|---|---|---|
 | `id` | `TEXT` | `PRIMARY KEY NOT NULL` | UUID string |
 | `started_at_epoch_ms` | `INTEGER` | `NOT NULL` | Session creation timestamp |
-| `ended_at_epoch_ms` | `INTEGER` | `NULL` | Set on `STOPPED` or terminal `ERROR` |
+| `ended_at_epoch_ms` | `INTEGER` | `NULL` | Set on `STOPPED` or terminal `ERROR` **when stop timestamp is known**; stays `NULL` if active/paused or termination time unavailable |
 | `state` | `TEXT` | `NOT NULL` | Canonical `SessionState.name` |
-| `active_duration_ms` | `INTEGER` | `NOT NULL DEFAULT 0` | Cumulative `LISTENING` duration (excludes `PAUSED`) |
+| `is_closed` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` once `STOPPED`; permanently prevents further `Start`/`Resume`/`Supersede` on this `id` |
+| `active_duration_ms` | `INTEGER` | `NOT NULL DEFAULT 0` | Cumulative finalized `LISTENING` duration (excludes `PAUSED`; never double-counted or fabricated) |
+| `duration_status` | `TEXT` | `NOT NULL DEFAULT 'KNOWN'` | `KNOWN` or `INDETERMINATE` (marked `INDETERMINATE` if any attempt had missing timestamps or unconfirmed/failed cleanup — see **`M1-OD-15`**) |
+| `cleanup_indeterminate` | `INTEGER` | `NOT NULL DEFAULT 0` | `1` if any teardown/destruction returned `FAILED` or `IN_FLIGHT_UNCONFIRMED` (or row orphaned at process kill) |
 | `words_accepted_count` | `INTEGER` | `NOT NULL DEFAULT 0` | Count of accepted words logged in session |
 | `last_error_code` | `TEXT` | `NULL` | Typed error code (no PII / no ambient transcript) |
 
-- **Indexes:** Index on `started_at_epoch_ms DESC`; index on `state` (fast cold-launch reconciliation of orphaned `STARTING`/`LISTENING` rows).
+- **Indexes:** Index on `started_at_epoch_ms DESC`; index on `state` (fast cold-launch reconciliation of orphaned `STARTING`/`LISTENING`/`STOPPING` rows).
 
 ### Table 4: `session_words` (Per-Session Recognition & Lookup History)
 
@@ -173,8 +179,9 @@ How should `saved_vocabulary_items` retain definitions when the user clears `dic
 ### Transaction Boundaries (`database.withTransaction`)
 1. **`saveWordFromCacheOrSnapshot(word, note?)`:** Reads `dictionary_cache_entries` (if present) and writes snapshot into `saved_vocabulary_items` atomically.
 2. **`recordAcceptedWord(sessionId, wordEvent, cachedEntry?)`:** Writes `session_words` row, increments `reading_sessions.words_accepted_count`, and (when `cachedEntry != null`) upserts `dictionary_cache_entries` atomically — ensuring word counts never drift from logged rows.
-3. **`reconcileOrphanedSessions()` (cold start):** Finds rows in `STARTING` or `LISTENING`, updates `state = ERROR`, `last_error_code = 'SERVICE_INTERRUPTED'`, sets `ended_at_epoch_ms` if null — atomically, **never** restarting microphone capture.
+3. **`reconcileOrphanedSessions()` (cold start):** Finds rows in `STARTING`, `LISTENING`, or `STOPPING`, updates `state = ERROR`, `last_error_code = 'SERVICE_INTERRUPTED'`, `duration_status = 'INDETERMINATE'`, `cleanup_indeterminate = 1`, leaving `ended_at_epoch_ms = NULL` if stop time is unavailable — atomically, **never** inventing duration values and **never** restarting microphone capture.
 4. **`deleteAllUserData()` (M6):** Single transaction wiping all 4 tables.
+5. **At-most-once session/attempt finalization:** `SessionCoordinator` enforces idempotency per `AttemptIdentity(sessionId, attemptId, attemptSeq)` before writing cumulative `active_duration_ms`, `duration_status`, `cleanup_indeterminate`, and `is_closed = 1` (`STOPPED`). A duplicate or delayed terminal event never double-counts `active_duration_ms` or reopens a closed session.
 
 ### Offline Display Lookup Order (For Future M3/M6 Reads)
 1. Query `saved_vocabulary_items` (if explicitly viewing Saved Notebook) or `dictionary_cache_entries` first → fall back to `saved_vocabulary_items` snapshot so previously saved words **always** open offline even right after clearing cache.
@@ -199,6 +206,7 @@ How should `saved_vocabulary_items` retain definitions when the user clears `dic
 5. `clearAllSessions()` preserves `dictionary_cache_entries` and `saved_vocabulary_items`.
 6. Saving the same word twice updates/replaces cleanly without violating unique constraint on `normalized_word`.
 7. `recordAcceptedWord()` atomically increments `words_accepted_count` and inserts `session_words` (rollback test if failure simulated).
-8. `reconcileOrphanedSessions()` converts stuck `STARTING`/`LISTENING` rows to `ERROR(SERVICE_INTERRUPTED)` without touching `PAUSED` or `STOPPED` rows.
+8. `reconcileOrphanedSessions()` converts stuck `STARTING`/`LISTENING`/`STOPPING` rows to `ERROR(SERVICE_INTERRUPTED)` with `duration_status = INDETERMINATE`, `cleanup_indeterminate = 1`, and `ended_at_epoch_ms = NULL` (no invented stop time), without touching `PAUSED` or `STOPPED` rows.
 9. `MigrationTestHelper` validates v1 schema creation matches exported `1.json` and exercises a dry-run test-only migration harness (v1 → synthetic v2 column addition or schema validation baseline) so migration testing infrastructure is proven in M1.
 10. Verify `session_words.confidence` accepts `null` without fabricating `0.0`.
+11. Permanent closure & duration accounting (`DB-10`): verify `STOPPED` sets `is_closed = 1`, `active_duration_ms` reflects finalized segments without double-counting, `duration_status` / `cleanup_indeterminate` persist accurately, and closed sessions reject further updates targeting `STARTING`/`LISTENING`/`PAUSED`.
