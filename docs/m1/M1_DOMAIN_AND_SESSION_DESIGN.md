@@ -20,8 +20,8 @@ Pure-Kotlin immutable models (zero `android.*` imports):
 | **`RecognitionEvent`** | `rawText: String`, `normalizedWord: String`, `confidence: Float?` (**nullable — never fabricated**), `modelId: String`, `utteranceDurationMs: Long`, `detectedAtEpochMs: Long` | Local validated event emitted by `RecognitionPipeline` (M2/M3). Test-only fakes in M1. |
 | **`LookupStatus`** (enum) | `CACHED`, `FETCHED`, `NOT_FOUND`, `OFFLINE`, `RATE_LIMITED`, `ERROR`, `PENDING_M3` | Honest status stored per `SessionWord`; distinguishes recognition from dictionary confirmation. |
 | **`SessionError`** (sealed) | `MicPermissionDenied`, `MicPermissionRevoked`, `ForegroundStartRejected(reason)`, `AudioUnavailable`, `CaptureSilenced`, `ServiceInterrupted`, `PersistenceFailure(detail)`, `Unknown(detail)` | Typed actionable errors without raw audio or ambient transcripts. |
-| **`SessionSnapshot`** | `session: ReadingSession?`, `activeAttemptId: String?`, `activeAttemptSeq: Long?`, `state: SessionState`, `pendingStopReason: PendingStopReason?`, `notificationsReducedMode: Boolean`, `lastError: SessionError?`, `lastAcceptedWord: String?` | Single UI-observable state emitted via `StateFlow`. |
-| **`ServiceLifecycleEvent`** (sealed) | `Started`, `StartFailed`, `PauseRequested`, `StopRequested`, `Paused`, `Stopped`, `FatalError` — **all carry `(sessionId, attemptId, attemptSeq)`** | Delivered non-blockingly in FIFO order over **`Channel.UNLIMITED`** from `ReadingSessionService`. |
+| **`SessionSnapshot`** | `session: ReadingSession?`, `activeAttemptId: String?`, `activeAttemptSeq: Long?`, `lastCompletedTeardownSeq: Long?`, `state: SessionState`, `pendingStopReason: PendingStopReason?`, `notificationsReducedMode: Boolean`, `lastError: SessionError?`, `lastAcceptedWord: String?` | Single UI-observable state emitted via `StateFlow`. |
+| **`ServiceLifecycleEvent`** (sealed) | `Started`, `StartFailed`, `AttemptSuperseded`, `PauseRequested`, `StopRequested`, `Paused`, `Stopped`, `FatalError` | Delivered non-blockingly via **`submitServiceEvent(...)`** (`Channel.UNLIMITED`, FIFO). |
 
 > **Known recognition limitation:** `RecognitionEvent` contains **no speaker identity field** because MVP does not verify speaker identity. Single-token output does not prove user intent — ambient TV, nearby conversations, other speakers, or sentence fragments may trigger false lookups in M2/M3. Dictionary membership must **never** be used to silently autocorrect or validate `normalizedWord`.
 
@@ -73,8 +73,9 @@ Pure-Kotlin immutable models (zero `android.*` imports):
 | T11 | `PAUSED` / `ERROR` | `RequestStop` | FGS already stopped | `STOPPED` | Idempotent finalization: persist `STOPPED` + `endedAt`. |
 | T12 | `STARTING` / `LISTENING` / `STOPPING` | `Service.FatalError(sId, aId, seq, err)` | **`sId == session.id && aId == activeAttemptId && seq == activeAttemptSeq`** | `ERROR` | Clear `activeAttemptId`, `activeAttemptSeq` & `pendingStopReason`; cancel/detach `lookupScope`; persist `ERROR` + `endedAt`. |
 | T13 | `STOPPED` / `ERROR` | `ResetToIdle` | Terminal state | `IDLE` | Clear in-memory snapshot pointer & `lastError` (DB history preserved). |
+| T14 | `STARTING` | `Service.AttemptSuperseded(oldSId, oldAId, oldSeq, newAId, newSeq)` | **`newAId == activeAttemptId && newSeq == activeAttemptSeq`** *(proves `old` finished teardown as handover for the currently active `new` attempt!)* | `STARTING` *(unchanged)* | Records `lastCompletedTeardownSeq = oldSeq` (handover confirmation). Does **not** move `new` out of `STARTING` (only `T2` `Started` enters `LISTENING`). Never weakens `Stopped`/`Paused` identity rules! |
 
-> **Strict identity invariant (all lifecycle events):** Every transition consuming a `ServiceLifecycleEvent` **must** verify **`event.sessionId == currentSession.id && event.attemptId == activeAttemptId && event.attemptSeq == activeAttemptSeq`**. The *only* coordinator path acting on a non-matching event is Section 5's stale-`Started` cleanup (which dispatches `requestStop(staleSId, staleAId, staleSeq)` without mutating coordinator state).
+> **Strict identity invariant (all lifecycle events):** Every transition consuming a `ServiceLifecycleEvent` (`T2`–`T12`) **must** verify **`event.sessionId == currentSession.id && event.attemptId == activeAttemptId && event.attemptSeq == activeAttemptSeq`**. For **`T14` (`AttemptSuperseded`)**, the coordinator verifies **`event.replacedByAttemptId == activeAttemptId && event.replacedByAttemptSeq == activeAttemptSeq && state == STARTING`**. Stale `Stopped` / `Paused` / `AttemptSuperseded` events failing those checks are ignored harmlessly. The *only* coordinator path acting on a non-matching `Started` is Section 5's stale-`Started` cleanup (which dispatches `requestStop(staleSId, staleAId, staleSeq)` without mutating coordinator state).
 >
 > **Idempotency note for FIFO `PauseRequested` / `StopRequested`:** If an in-app `RequestPause` / `RequestStop` already transitioned the coordinator into `STOPPING(PAUSE | STOP)`, a subsequent matching `PauseRequested` / `StopRequested` is an idempotent no-op.
 
@@ -88,7 +89,7 @@ Pure-Kotlin immutable models (zero `android.*` imports):
 
 ## 4. Explicit Acknowledgement Sequence, Non-Dropping Policy & Deadlock-Free Locking
 
-- **Non-dropping lifecycle channel:** `AppContainer` owns **`Channel<ServiceLifecycleEvent>(capacity = Channel.UNLIMITED)`** (FIFO, kept open for the process lifetime). Lifecycle events are tiny and infrequent (tens per hour, never per audio frame), so **`trySend()` never overflows or silently drops** `StartFailed`, `PauseRequested`, `Paused`, `StopRequested`, `Stopped`, or `FatalError`. Callers still check `ChannelResult.isSuccess` and log a non-content error on unexpected closure.
+- **Non-dropping lifecycle delivery:** `ReadingSessionService` calls **`submitServiceEvent(...)`**, backed by `AppContainer`'s **`Channel<ServiceLifecycleEvent>(capacity = Channel.UNLIMITED)`** (FIFO, kept open for the process lifetime). Lifecycle events are tiny and infrequent (tens per hour, never per audio frame), so **`trySend()` never overflows or silently drops** `StartFailed`, `AttemptSuperseded`, `PauseRequested`, `Paused`, `StopRequested`, `Stopped`, or `FatalError`. Callers still check `ChannelResult.isSuccess` and log a non-content error on unexpected closure.
 
 ```text
 In-app Pause                               Notification ACTION_PAUSE(sId, aId, seq)
@@ -102,16 +103,16 @@ Coordinator UNLOCKS stateMutex:            serialized coroutine — NO interleav
        |                                   Dequeue validates (sId==owned && aId==owned && seq==owned && !isTearingDown):
        v                                     - Stale? Ignore completely (NO stopSelfResult!)
 Enqueued into serviceCommandChannel -------> - Match? Execute strictly in order:
-                                                 1. isTearingDown = true
-                                                 2. eventSink.trySend(PauseRequested(sId, aId, seq))
+                                                 1. isTearingDown = true; activeTeardownReason = PAUSE
+                                                 2. submitServiceEvent(PauseRequested(sId, aId, seq))
                                                  3. recognitionPipeline.stopAndClearBuffers() [awaited sequentially]
                                                  4. stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false
-                                                 5. eventSink.trySend(Paused(sId, aId, seq))   [BEFORE stopSelfResult!]
-                                                 6. clear owned IDs; isTearingDown = false
-                                                 7. stopSelfResult(startId)                    [LAST — protects newer queued START!]
+                                                 5. submitServiceEvent(Paused(sId, aId, seq))  [BEFORE stopSelfResult!]
+                                                 6. terminalAckSent = true; clear owned IDs; isTearingDown = false
+                                                 7. stopSelfResult(startId)                     [LAST — protects newer queued START!]
                                                       |
                                                       v
-                                               FIFO Channel.UNLIMITED (AppContainer)
+                                               submitServiceEvent -> Channel.UNLIMITED (AppContainer)
                                                       |
                                                       v
                                                Coordinator collector (strict sId && aId && seq match):
@@ -131,18 +132,28 @@ Because Android reuses one `ReadingSessionService` instance and `stopAndClearBuf
 1. **Monotonic `attemptSeq: Long`** (allocated by `AppContainer`'s `AtomicLong` for the process lifetime — strictly ordered so reordered/late `ACTION_START` intents are always distinguishable from newer attempts).
 2. **Single-lane FIFO `serviceCommandChannel = Channel<ServiceCommand>(Channel.UNLIMITED)`** consumed by **one** coroutine on `Dispatchers.Main.immediate`. `onStartCommand()` only checks `attemptSeq` (for `ACTION_START`) and enqueues; **no two starts, teardowns, or supersessions ever execute concurrently**.
 
-Service state (accessed strictly on main thread): `highestSeenAttemptSeq: Long = 0L`, `ownedSessionId: String?`, `ownedAttemptId: String?`, `ownedAttemptSeq: Long?`, `ownedStartId: Int?`, `isTearingDown: Boolean`, `isForeground: Boolean`.
+Service state (accessed strictly on main thread): `highestSeenAttemptSeq: Long = 0L`, `ownedSessionId: String?`, `ownedAttemptId: String?`, `ownedAttemptSeq: Long?`, `ownedStartId: Int?`, `isTearingDown: Boolean`, `activeTeardownReason: PendingStopReason?`, `terminalAckSent: Boolean`, `isForeground: Boolean`.
 
 | `onStartCommand` / Single-Lane Queue Rule | Exact Behavior |
 |---|---|
 | `intent == null` or missing `(sessionId, attemptId, attemptSeq)` | If nothing owned/active and queue empty, call `stopSelfResult(startId)`. Return `START_NOT_STICKY`. |
 | `ACTION_START(sId, aId, seq)` with **`seq <= highestSeenAttemptSeq`** *(checked synchronously in `onStartCommand`!)* | **STALE / REORDERED / DUPLICATE `ACTION_START`!** Ignore completely — do **not** enqueue, do **not** disturb active attempt, do **not** call `stopForeground()` or `stopSelfResult(startId)`. Return `START_NOT_STICKY`. |
 | `ACTION_START(sId, aId, seq)` with **`seq > highestSeenAttemptSeq`** | Set `highestSeenAttemptSeq = seq` synchronously and enqueue `StartCmd(sId, aId, seq, startId)`. **Even if an older attempt is mid-teardown (`isTearingDown == true`), `StartCmd` waits strictly behind it in the single-lane queue!** |
-| `StartCmd` dequeued while older attempt `old` still owned *(supersession)* | Execute full non-interleaving teardown of `old`: `isTearingDown = true` → `stopAndClearBuffers()` → `eventSink.trySend(Stopped(oldSId, oldAId, oldSeq))` → clear `old` IDs → `isTearingDown = false` → **then** bind `(sId, aId, seq, startId)` and call `ServiceCompat.startForeground(...)` (keeping `isForeground = true` on success, emitting `Started(sId, aId, seq)`). |
-| `StartCmd` `ServiceCompat.startForeground()` throws *(fresh OR after superseding already-foreground `old`!)* | Run `stopAndClearBuffers()`; **if `isForeground`, call `stopForeground(STOP_FOREGROUND_REMOVE)` and set `isForeground = false`**; emit **`StartFailed(sId, aId, seq, err)`** *before* stopping; clear owned IDs and `isTearingDown = false`; call **`stopSelfResult(startId)`** last. |
+| `StartCmd` dequeued while older attempt `old` still owned *(supersession)* | Execute full non-interleaving teardown of `old`: `isTearingDown = true; activeTeardownReason = STOP` → `stopAndClearBuffers()` → **`submitServiceEvent(AttemptSuperseded(oldSId, oldAId, oldSeq, replacedByAttemptId = aId, replacedByAttemptSeq = seq))`** *(handover confirmation matching the new active attempt — does NOT contradict strict `Stopped` identity rules!)* → clear `old` IDs, `activeTeardownReason = null`, `isTearingDown = false` → **then** bind `(sId, aId, seq, startId)`, set `terminalAckSent = false`, and call `ServiceCompat.startForeground(...)` (`isForeground = true` on success; `submitServiceEvent(Started(sId, aId, seq))`). |
+| `StartCmd` `ServiceCompat.startForeground()` throws *(fresh OR after superseding already-foreground `old`!)* | Run `stopAndClearBuffers()`; **if `isForeground`, call `stopForeground(STOP_FOREGROUND_REMOVE)` and set `isForeground = false`**; **`submitServiceEvent(StartFailed(sId, aId, seq, err))`** *before* stopping; set `terminalAckSent = true`; clear owned IDs, `activeTeardownReason = null`, `isTearingDown = false`; call **`stopSelfResult(startId)`** last. |
 | `ACTION_PAUSE`/`ACTION_STOP(sId, aId, seq)` dequeued — **stale/mismatch** (`sId != owned \|\| aId != owned \|\| seq != owned \|\| isTearingDown`) | **IGNORE COMPLETELY!** Do **not** call `stopAndClearBuffers()`, `stopForeground()`, `stopSelf()`, or **`stopSelfResult(startId)`**. |
-| `ACTION_PAUSE`/`ACTION_STOP(sId, aId, seq)` dequeued — **matching active attempt** | `isTearingDown = true` → `trySend(PauseRequested / StopRequested)` → `stopAndClearBuffers()` → `stopForeground(STOP_FOREGROUND_REMOVE)` (`isForeground = false`) → **`trySend(Paused / Stopped)`** → clear owned IDs & `isTearingDown = false` → **`stopSelfResult(startId)`** last *(returns `false` safely if a newer `ACTION_START` already entered `onStartCommand` with a higher `startId`!)*. |
-| `Service.onDestroy()` safety net *(unexpected OS kill / Task Manager stop while `ownedAttemptId != null && !isTearingDown`)* | Call synchronous non-suspending **`recognitionPipeline.emergencyClearBuffersSync()`** → emit **`FatalError(ownedSId, ownedAId, ownedSeq, ServiceInterrupted)`** → clear owned IDs → cancel `serviceScope`. |
+| `ACTION_PAUSE`/`ACTION_STOP(sId, aId, seq)` dequeued — **matching active attempt** | `isTearingDown = true; activeTeardownReason = PAUSE \| STOP` → `submitServiceEvent(PauseRequested / StopRequested)` → `stopAndClearBuffers()` → `stopForeground(STOP_FOREGROUND_REMOVE)` (`isForeground = false`) → **`submitServiceEvent(Paused / Stopped)`** → `terminalAckSent = true` → clear owned IDs, `activeTeardownReason = null`, `isTearingDown = false` → **`stopSelfResult(startId)`** last *(returns `false` safely if a newer `ACTION_START` already entered `onStartCommand` with a higher `startId`!)*. |
+
+#### `Service.onDestroy()` Protocol — Guaranteed Cleanup Across **Every** Lifecycle Phase
+
+`RecognitionPipeline.emergencyClearBuffersSync()` is **explicitly contracted** as synchronous, non-suspending, non-throwing (catches internal cleanup errors), and **100% idempotent** — guaranteed safe to run zero, one, or multiple times, **including after partial async `stopAndClearBuffers()` execution**.
+
+| Lifecycle Phase When `onDestroy()` Runs | Actions Executed (Strictly in Order) |
+|---|---|
+| **Active (`ownedAttemptId != null && !isTearingDown && !terminalAckSent`)** — unexpected OS kill / Task Manager stop | 1. `recognitionPipeline.emergencyClearBuffersSync()`. 2. If `isForeground`, `stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false`. 3. `submitServiceEvent(FatalError(ownedSId, ownedAId, ownedSeq, ServiceInterrupted))`. 4. `terminalAckSent = true`; clear owned IDs. 5. Close `serviceCommandChannel` & cancel `serviceScope`. |
+| **Mid-teardown (`ownedAttemptId != null && isTearingDown && !terminalAckSent`)** — destroyed while `stopAndClearBuffers()` was suspended! | 1. `recognitionPipeline.emergencyClearBuffersSync()` *(completes remaining release safely after partial async cleanup!)*. 2. If `isForeground`, `stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false`. 3. Emit **exactly one** terminal event: if `activeTeardownReason == PAUSE` → `Paused(sId, aId, seq)`; if `STOP` → `Stopped(sId, aId, seq)`; otherwise `FatalError(sId, aId, seq, ServiceInterrupted)`. 4. `terminalAckSent = true`; clear owned IDs, `activeTeardownReason = null`, `isTearingDown = false`. 5. Close `serviceCommandChannel` & cancel `serviceScope`. |
+| **Post-ack (`ownedAttemptId == null \|\| terminalAckSent`)** — normal destroy after `stopSelfResult(startId)` | 1. Call `recognitionPipeline.emergencyClearBuffersSync()` defensively (idempotent no-op guaranteeing zero leaked mic resource). 2. Do **not** emit a duplicate terminal event. 3. Close `serviceCommandChannel` & cancel `serviceScope`. |
+| **Idle / never started (`ownedAttemptId == null && !isForeground`)** | 1. Close `serviceCommandChannel` & cancel `serviceScope`. Zero events emitted. |
 
 | Coordinator Failure / Race Case | Where Caught | Action & Cleanup | State Transition & Persistence |
 |---|---|---|---|
