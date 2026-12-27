@@ -55,7 +55,7 @@ Two **strictly separate** channels registered at app startup (API 26+ native; `m
 | `word_lookup_results` | Word definitions | `IMPORTANCE_DEFAULT` (or `LOW` — finalize in M4) | Silent, no vibration burst | `VISIBILITY_PRIVATE` (respects OS lock-screen privacy) | **Created in M1, unused until M4** (never wakes display, never uses `FULL_SCREEN_INTENT`). |
 
 ### Ongoing Notification Actions (M1 Stub — FIFO Two-Event Protocol)
-- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`, carrying `sessionId`, `attemptId`, and `attemptSeq`). Enqueued into the single-lane FIFO `serviceCommandChannel` (`Channel.UNLIMITED`). When dequeued, service validates `(sId, aId, seq)` match & `!isTearingDown` (stale ignored without calling `stopSelfResult(startId)`!), sets `isTearingDown = true; activeTeardownReason = PAUSE`, calls **`submitServiceEvent(PauseRequested(sId, aId, seq))`** (`Channel.UNLIMITED`), awaits `stopAndClearBuffers()`, calls `stopForeground(STOP_FOREGROUND_REMOVE)`, calls **`submitServiceEvent(Paused(sId, aId, seq))`** *before* clearing owned IDs (`terminalAckSent = true`), then calls **`stopSelfResult(startId)`** last. `SessionCoordinator` observes `LISTENING → STOPPING(PAUSE) → PAUSED` in order and persists `PAUSED`.
+- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`, carrying `sessionId`, `attemptId`, and `attemptSeq`). Enqueued into the single-lane FIFO `serviceCommandChannel` (`Channel.UNLIMITED`). When dequeued, service validates `(sId, aId, seq)` match & `!isTearingDown` (stale ignored without calling `stopSelfResult(startId)`!), sets `isTearingDown = true; activeTeardownReason = TeardownReason.PAUSE`, calls **`submitServiceEvent(PauseRequested(sId, aId, seq))`** (`Channel.UNLIMITED`), awaits `stopAndClearBuffers()`, calls `stopForeground(STOP_FOREGROUND_REMOVE)`, calls **`submitServiceEvent(Paused(sId, aId, seq))`** *before* clearing owned IDs (`terminalAckSent = true`), then calls **`stopSelfResult(startId)`** last. `SessionCoordinator` observes `LISTENING → STOPPING(PAUSE) → PAUSED` in order and persists `PAUSED`.
 - **Stop action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_STOP`, carrying `sessionId`, `attemptId`, and `attemptSeq`). Same validation, single-lane serialization, and FIFO two-event protocol: **`StopRequested`** → teardown → **`Stopped`** → `terminalAckSent = true` → clear owned IDs → **`stopSelfResult(startId)`**. `SessionCoordinator` observes `LISTENING → STOPPING(STOP) → STOPPED` and persists `STOPPED` + `endedAt`.
 - **Content tap** → opens main `Activity` (`FLAG_IMMUTABLE`).
 - **NO background Resume action:** Because **Pause stops the microphone FGS**, no ongoing notification remains during `PAUSED`, and no notification action ever attempts to restart microphone capture from the background.
@@ -115,7 +115,10 @@ User taps Start/Resume in visible Activity
        enqueue StartCmd(sessionId, attemptId, attemptSeq, startId) into single-lane serviceCommandChannel
   -> Single-lane queue executes StartCmd (strictly after any in-flight teardown completes!):
        if (olderAttemptStillOwned) {
-           isTearingDown = true; activeTeardownReason = STOP
+           pendingReplacementSessionId = sessionId
+           pendingReplacementAttemptId = attemptId
+           pendingReplacementAttemptSeq = attemptSeq
+           isTearingDown = true; activeTeardownReason = TeardownReason.SUPERSEDE
            stopAndClearBuffers()
            submitServiceEvent(
                AttemptSuperseded(
@@ -126,7 +129,8 @@ User taps Start/Resume in visible Activity
            )
            clear old IDs; activeTeardownReason = null; isTearingDown = false
        }
-       bind (ownedSessionId, ownedAttemptId, ownedAttemptSeq, ownedStartId); terminalAckSent = false
+       bind (ownedSessionId, ownedAttemptId, ownedAttemptSeq, ownedStartId)
+       clear pendingReplacement*; terminalAckSent = false
        try {
            ServiceCompat.startForeground(this, ID, ongoingNotification, MICROPHONE)
            isForeground = true
@@ -135,11 +139,13 @@ User taps Start/Resume in visible Activity
            stopAndClearBuffers()
            if (isForeground) { stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false }
            submitServiceEvent(StartFailed(sessionId, attemptId, attemptSeq, err)) // BEFORE stopping!
-           terminalAckSent = true; clear owned IDs; activeTeardownReason = null; isTearingDown = false
+           terminalAckSent = true; clear owned*, pendingReplacement*; activeTeardownReason = null; isTearingDown = false
            stopSelfResult(startId)                                                 // LAST!
        }
   -> Coordinator collector validates:
-       - AttemptSuperseded: matches replacedByAttemptId/Seq == active && STARTING -> record lastCompletedTeardownSeq
+       - AttemptSuperseded: ALL 4 checks (state == STARTING && sessionId == currentSession.id
+         && replacedByAttemptId/Seq == active && attemptId/Seq == expectedSuperseded*)
+         -> record lastCompletedTeardownSeq & clear expectedSuperseded* (stays STARTING)
        - Started: matches (sessionId, attemptId, attemptSeq) && STARTING -> LISTENING (persist LISTENING)
        - Stale Started: ignore transition & call serviceController.requestStop(event.sessionId, event.attemptId, event.attemptSeq)
 ```
@@ -155,7 +161,7 @@ Service single-lane queue (in-app command OR notification ACTION_PAUSE):
   Validate (sId == ownedSessionId && aId == ownedAttemptId && seq == ownedAttemptSeq && !isTearingDown):
     - If stale/mismatch -> IGNORE completely (never call stopSelfResult!)
     - If matching active attempt:
-        1. isTearingDown = true; activeTeardownReason = PAUSE
+        1. isTearingDown = true; activeTeardownReason = TeardownReason.PAUSE
         2. submitServiceEvent(PauseRequested(sId, aId, seq)) // Channel.UNLIMITED (non-dropping)
         3. recognitionPipeline.stopAndClearBuffers()         // awaited strictly inside single-lane queue
         4. stopForeground(STOP_FOREGROUND_REMOVE); isForeground = false
@@ -177,7 +183,7 @@ Stop triggered from STARTING, LISTENING, STOPPING(PAUSE), PAUSED, or ERROR:
      cancelChildren() on lookupScope (NEVER await!), serviceController.requestStop(sId, aId, seq)
   -> Service single-lane queue validates (sId, aId, seq) match & !isTearingDown:
        stale -> IGNORE (never kill newer A2!)
-       match -> isTearingDown = true; activeTeardownReason = STOP; submitServiceEvent(StopRequested);
+       match -> isTearingDown = true; activeTeardownReason = TeardownReason.STOP; submitServiceEvent(StopRequested);
                 stopAndClearBuffers(); stopForeground(REMOVE); isForeground = false;
                 submitServiceEvent(Stopped) [BEFORE stopSelfResult!];
                 terminalAckSent = true; clear owned IDs; activeTeardownReason = null; isTearingDown = false;
@@ -191,7 +197,11 @@ Stop triggered from STARTING, LISTENING, STOPPING(PAUSE), PAUSED, or ERROR:
 ### Revocation, Task Manager Kill & Process Death
 - **Mid-session `RECORD_AUDIO` revocation:** On Android, OS may terminate the process immediately or throw `SecurityException` on audio access. If process stays alive, service stops, cleans up, submits `FatalError(sId, aId, seq, MicPermissionRevoked)` → `ERROR`.
 - **Android Task Manager stop / OS LMK kill:** Because `onStartCommand()` returns **`START_NOT_STICKY`**, Android does **not** silently restart the microphone FGS. On next app launch, `SessionCoordinator` runs `reconcileOrphanedSessions()` and marks stuck `STARTING`/`LISTENING`/`STOPPING` rows as `ERROR(SERVICE_INTERRUPTED)`.
-- **Service-destroy safety net (ALL lifecycle phases — see [`M1_DOMAIN_AND_SESSION_DESIGN.md`](M1_DOMAIN_AND_SESSION_DESIGN.md) §5):** `ReadingSessionService.onDestroy()` **always** invokes idempotent, non-throwing `recognitionPipeline.emergencyClearBuffersSync()` (even when `isTearingDown == true` mid-`stopAndClearBuffers()`!). If `ownedAttemptId != null && !terminalAckSent`, it removes any active foreground state, submits **exactly one** terminal event (`Paused` / `Stopped` if `activeTeardownReason` matches an explicit teardown, else `FatalError(ServiceInterrupted)`), sets `terminalAckSent = true`, clears owned IDs, closes `serviceCommandChannel`, and cancels `serviceScope`. If `terminalAckSent == true`, no duplicate terminal event is emitted.
+- **Service-destroy safety net (ALL 5 cases — see [`M1_DOMAIN_AND_SESSION_DESIGN.md`](M1_DOMAIN_AND_SESSION_DESIGN.md) §5):** `ReadingSessionService.onDestroy()` **always** invokes idempotent, non-throwing `recognitionPipeline.emergencyClearBuffersSync()` (including when `isTearingDown == true`!).
+  - If `activeTeardownReason == TeardownReason.SUPERSEDE` and `!terminalAckSent`, it does **not** emit a misleading `Stopped(old)`; instead it submits **`FatalError(pendingReplacementSessionId, pendingReplacementAttemptId, pendingReplacementAttemptSeq, ServiceInterrupted)`** so the coordinator transitions `STARTING(new) → ERROR(ServiceInterrupted)` cleanly.
+  - If ordinary `PAUSE`/`STOP` teardown was in flight and `!terminalAckSent`, it submits exactly one `Paused`/`Stopped`.
+  - After closing `serviceCommandChannel`, it drains any unexecuted queued `StartCmd`s and submits `FatalError(cmd.sId, cmd.aId, cmd.seq, ServiceInterrupted)` for each before cancelling `serviceScope`.
+  - If `terminalAckSent == true`, no duplicate terminal event is emitted for the already-acked attempt.
 
 ---
 

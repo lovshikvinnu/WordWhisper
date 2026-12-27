@@ -130,7 +130,7 @@ When the user taps **Pause** or **Stop** inside the ongoing notification:
 2. `onStartCommand()` enqueues the command into the service's **single-lane FIFO `serviceCommandChannel`** (`Channel.UNLIMITED`, processed sequentially by one coroutine on `Dispatchers.Main.immediate`) — zero concurrent teardown/start interleaving is possible even when `stopAndClearBuffers()` suspends!
 3. When dequeued, the service validates **`sessionId == ownedSessionId && attemptId == ownedAttemptId && attemptSeq == ownedAttemptSeq && !isTearingDown`**. If stale/mismatched, the service **ignores the intent completely** (never touches a newer active attempt and never calls `stopSelfResult(startId)` on a stale intent's `startId`!).
 4. If matching and active, the service executes strictly in order:
-   - Sets `isTearingDown = true` and `activeTeardownReason = PAUSE | STOP`.
+   - Sets `isTearingDown = true` and `activeTeardownReason = TeardownReason.PAUSE | TeardownReason.STOP`.
    - Calls **`submitServiceEvent(PauseRequested(sId, aId, seq))`** (or `StopRequested(sId, aId, seq)`).
    - Awaits `recognitionPipeline.stopAndClearBuffers()` (serialized inside the single-lane queue).
    - Calls `stopForeground(STOP_FOREGROUND_REMOVE)` and sets `isForeground = false`.
