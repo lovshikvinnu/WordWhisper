@@ -1,0 +1,142 @@
+# WordWhisper — M1 Permissions and Stub Foreground Service Design
+
+**Status:** Proposed (M1.5 planning specification; **no manifest entries or service code created yet**)  
+**Traceability:** `FR-01`, `FR-02`, `FR-06`, `FR-08`, `AC-01`, `AC-02`, `AC-11`, `AC-12`, `PAC-01`, `PAC-05`, `PAC-09`, `PAC-10`, `ADR-005`, `ADR-006`, `ADR-014`, `RISK-01`, `RISK-10`.
+
+> **M1 stub boundary:** `ReadingSessionService` in M1 is a **lifecycle & notification stub foundation only**. It verifies permissions, calls `startForeground()` with the `microphone` service type, exposes **Pause** and **Stop** actions, and enforces foreground-only Resume — with **zero** `AudioRecord` PCM reading, **zero** VAD/STT, and **zero** network calls. **Screen-off microphone capture remains unverified until physical-device testing in M2/M5.**
+
+---
+
+## 1. Planned Manifest Declarations (Future M1 Implementation Only)
+
+### Permissions to Declare
+- `android.permission.RECORD_AUDIO` — runtime dangerous (while-in-use). Required prerequisite for `foregroundServiceType="microphone"` on Android 14+.
+- `android.permission.FOREGROUND_SERVICE` — normal manifest permission.
+- `android.permission.FOREGROUND_SERVICE_MICROPHONE` — normal manifest permission (required API 34+ for `microphone` FGS type).
+- `android.permission.POST_NOTIFICATIONS` — runtime permission on Android 13 (API 33+).
+
+*(Deferred to M3: `INTERNET` and `ACCESS_NETWORK_STATE` — or keep declared only once network lookup is actually wired in M3, minimizing M1 permissions! Deferred to M4: `SYSTEM_ALERT_WINDOW`.)*
+
+### Service Declaration Spec (Logical Design — No XML File Added)
+- Component: `ReadingSessionService`
+- `android:exported="false"` (prevents external apps from starting/stopping WordWhisper's service)
+- `android:foregroundServiceType="microphone"`
+- `startForeground()` called immediately with `ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE` (API 29+/34+ compatible `ServiceCompat.startForeground(...)`).
+- `onStartCommand(...)` returns **`START_NOT_STICKY`** (never auto-restarts microphone capture after OS kill!).
+
+### Explicitly Prohibited in M1 Manifest
+- `RECEIVE_BOOT_COMPLETED` (no boot-time auto-start)
+- `USE_FULL_SCREEN_INTENT` (never wake display)
+- `WAKE_LOCK` (ADR-016: default none unless device testing proves needed)
+- `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `CAMERA`, `READ_CONTACTS`, storage/media permissions, `READ_PHONE_STATE`, `AD_ID`
+- `android:usesCleartextTraffic="true"` (must explicitly set **`false`**)
+
+---
+
+## 2. Android Platform Restrictions (Official Documentation Basis)
+
+Verified against `developer.android.com` documentation for Android 13–16:
+
+1. **While-in-use `RECORD_AUDIO` start rule (API 34+):** A `microphone` FGS **cannot** be launched from the background. Calling `startForegroundService()` or `startForeground()` from background throws `SecurityException` / `ForegroundServiceStartNotAllowedException`. Generic background exemptions (including `SYSTEM_ALERT_WINDOW` alone, further restricted in Android 15 to require an actively visible overlay window) **do not** override while-in-use microphone rules.
+2. **No `BOOT_COMPLETED` start (API 34+):** Launching a `microphone` FGS from `BOOT_COMPLETED` throws `ForegroundServiceStartNotAllowedException`.
+3. **Runtime prerequisite check:** Calling `startForeground()` with `microphone` type without granted `RECORD_AUDIO` throws `SecurityException`. WordWhisper checks `RECORD_AUDIO` **before** calling `startForegroundService()` AND catches `SecurityException` / `ForegroundServiceStartNotAllowedException` defensively inside the launch/service boundary.
+4. **Android 13+ `POST_NOTIFICATIONS` & Task Manager:** Denying `POST_NOTIFICATIONS` does **not** prevent `startForeground()` from succeeding, **but** the ongoing notification is hidden from the notification drawer while the running FGS remains visible and stoppable inside Android's system **FGS Task Manager**. Stopping from Task Manager terminates the app process.
+5. **Android 16 (API 36) concurrent job quota:** Jobs (`WorkManager`/`JobScheduler`) running concurrently with an FGS remain subject to standby-bucket quotas — WordWhisper does not rely on `WorkManager` for continuous session capture.
+
+---
+
+## 3. Notification Channels & Ongoing Notification Design
+
+Two **strictly separate** channels registered at app startup (API 26+ native; `minSdk = 26`):
+
+| Channel ID | User-Visible Name | Importance | Sound / Vibration | Lock-Screen Default | Purpose |
+|---|---|---|---|---|---|
+| `reading_session_ongoing` | Reading session status | `IMPORTANCE_LOW` | Silent, no vibration | `VISIBILITY_PUBLIC` (only non-sensitive session status: *"WordWhisper reading session active"*) | Required ongoing FGS notification during `LISTENING` with **Pause** and **Stop** actions. |
+| `word_lookup_results` | Word definitions | `IMPORTANCE_DEFAULT` (or `LOW` — finalize in M4) | Silent, no vibration burst | `VISIBILITY_PRIVATE` (respects OS lock-screen privacy) | **Created in M1, unused until M4** (never wakes display, never uses `FULL_SCREEN_INTENT`). |
+
+### Ongoing Notification Actions (M1 Stub)
+- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`) → stops stub capture, removes ongoing notification, calls `stopSelf()`, notifies `SessionCoordinator` to persist `PAUSED`.
+- **Stop action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_STOP`) → stops stub capture, removes ongoing notification, calls `stopSelf()`, notifies `SessionCoordinator` to persist `STOPPED`.
+- **Content tap** → opens main `Activity` (`FLAG_IMMUTABLE`).
+- **NO background Resume action:** Because **Pause stops the microphone FGS**, no ongoing notification remains during `PAUSED`, and no notification action ever attempts to restart microphone capture from the background.
+
+---
+
+## 4. `POST_NOTIFICATIONS` Granted vs. Denied Matrix (Android 13+ / API 33+)
+
+| Behavior Aspect | `POST_NOTIFICATIONS` Granted (or API 26–32) | `POST_NOTIFICATIONS` Denied (API 33+) |
+|---|---|---|
+| **`startForeground()` call** | Called with valid `reading_session_ongoing` notification | **Still called** with valid `reading_session_ongoing` notification (required by Android) |
+| **Notification drawer visibility** | Ongoing session notice visible with Pause/Stop | **Hidden** from notification drawer (do **not** promise drawer visibility) |
+| **System Task Manager visibility** | Visible & stoppable in Task Manager | **Still visible & stoppable** in Android system FGS Task Manager |
+| **In-app Pause / Stop controls** | Visible & active | Visible & active (primary controls) |
+| **Screen-off word-result notifications *(M4)*** | Delivered silently per lock-screen settings | **UNAVAILABLE — do NOT promise or claim delivery** |
+| **Fallback for recognized words** | N/A (normal notification/overlay) | **Saved locally** (session history + cache) for viewing when the user next opens the app |
+| **Pre-session user disclosure** | Not required (normal mode) | **Mandatory before session start** — clearly explains hidden drawer notice, Task Manager stop option, unavailable screen-off result notifications, and local-save fallback |
+
+---
+
+## 5. Permission Onboarding Flow (M1 UI)
+
+1. **Before `RECORD_AUDIO` prompt:** Plain-language rationale dialog/card stating:
+   - *Why:* hear an isolated English word during a reading session you start.
+   - *Where audio goes:* processed on-device only; never uploaded; never saved as recordings.
+   - *When it listens:* only while a reading session is active (`LISTENING`).
+   - *Known limitation:* WordWhisper does not verify speaker identity; ambient speech/TV may occasionally trigger false lookups once speech recognition is added in M2+.
+2. **Request `RECORD_AUDIO`:** System runtime dialog on explicit user tap. If permanently denied (*Don't ask again*), show actionable **Open App Settings** button without looping dialogs.
+3. **Request `POST_NOTIFICATIONS` (API 33+):** Separate in-context rationale explaining ongoing controls + screen-off silent result notifications. Never gate starting a session solely on `POST_NOTIFICATIONS`.
+4. **Pre-session reduced-mode disclosure:** Whenever `hasRecordAudio == true` and `hasPostNotifications == false` (API 33+), display a concise non-deceptive disclosure banner/sheet **before** entering `STARTING`, requiring user awareness (optionally acknowledge-once via DataStore or always show inline).
+5. **No `SYSTEM_ALERT_WINDOW` prompt in M1:** Overlay permission belongs to **M4**.
+
+---
+
+## 6. Start, Pause, Resume, Stop & Process-Death Sequences
+
+### Start / Resume (Visible Activity Required)
+```text
+User taps Start/Resume in visible Activity
+  -> Evaluate PermissionSnapshot(hasRecordAudio, hasPostNotifications, isAppVisible = true)
+  -> If !hasRecordAudio: stay IDLE/PAUSED, show rationale
+  -> If API 33+ && !hasPostNotifications: show reduced-mode disclosure
+  -> SessionStateMachine: -> STARTING (create/update ReadingSession row)
+  -> ContextCompat.startForegroundService(context, startIntent with sessionId)
+  -> Service.onStartCommand():
+       try {
+           ServiceCompat.startForeground(this, ID, ongoingNotification, MICROPHONE)
+           notify SessionCoordinator(ServiceStarted(sessionId)) -> LISTENING
+       } catch (SecurityException / ForegroundServiceStartNotAllowedException) {
+           notify SessionCoordinator(ServiceStartFailed(err)) -> ERROR
+           stopSelf()
+       }
+```
+
+### Pause (In-App or Ongoing Notification Action)
+```text
+Pause triggered (even if lookupScope has a pending job!)
+  -> Stop stub capture & clear transient buffers (M2: stop/release AudioRecord)
+  -> stopForeground(STOP_FOREGROUND_REMOVE)
+  -> stopSelf()
+  -> SessionCoordinator: cancel/detach lookupScope (NEVER await!), persist PAUSED
+  -> Resume requires opening WordWhisper visibly again!
+```
+
+### Stop (In-App or Ongoing Notification Action — Idempotent)
+```text
+Stop triggered from STARTING, LISTENING, PAUSED, or ERROR
+  -> Stop stub capture & clear transient buffers
+  -> stopForeground(STOP_FOREGROUND_REMOVE) + stopSelf() (if running)
+  -> SessionCoordinator: cancel/detach lookupScope (NEVER await!), persist STOPPED + endedAt
+```
+
+### Revocation, Task Manager Kill & Process Death
+- **Mid-session `RECORD_AUDIO` revocation:** On Android, OS may terminate the process immediately or throw `SecurityException` on audio access. If process stays alive, service stops, cleans up, emits `FatalError(MicPermissionRevoked)` → `ERROR`.
+- **Android Task Manager stop / OS LMK kill:** Because `onStartCommand()` returns **`START_NOT_STICKY`**, Android does **not** silently restart the microphone FGS. On next app launch, `SessionCoordinator` runs `reconcileOrphanedSessions()` and marks stuck `STARTING`/`LISTENING` rows as `ERROR(SERVICE_INTERRUPTED)`.
+- **Service-destroy safety net:** `ReadingSessionService.onDestroy()` always executes idempotent cleanup (`stopAndClearBuffers()`) inside `try/finally` so resources cannot leak on unexpected teardown.
+
+---
+
+## 7. Explicit Unverified Platform Assumptions (Require M1/M2 Device Testing)
+
+- Exact Android 14/15/16 Task Manager label/stop UX across OEM skins (Pixel, Samsung OneUI, Xiaomi HyperOS, etc.).
+- Screen-off continuous capture reliability after visible start (**not tested in M1 stub — explicitly deferred to M2/M5 physical-device tests**).
+- Behavior when a user pauses and rapidly taps Resume before the prior `stopSelf()` finishes `onDestroy()` (test race condition in M1 instrumented tests).

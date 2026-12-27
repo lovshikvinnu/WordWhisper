@@ -1,0 +1,98 @@
+# WordWhisper — M1 Test Strategy
+
+**Status:** Proposed (planning specification only; **no tests implemented or executed yet**)  
+**Traceability:** `FR-01`–`FR-08`, `AC-01`, `AC-02`, `AC-05`, `AC-07`, `AC-09`, `AC-11`, `AC-12`, `PAC-01`, `PAC-05`, `PAC-09`, `PAC-10`, `RISK-01`, `RISK-02`, `RISK-07`, `RISK-10`.
+
+> **Honesty notice:** Zero tests have been executed during Phase 0 or M1 planning. No physical-device validation has occurred. Every test below defines **planned** verification for the future approved M1 implementation PR (or later milestones where explicitly labeled).
+
+---
+
+## 1. Test Tier Legend
+
+| Tier | Execution Environment | Suitable For |
+|---|---|---|
+| **T1 — Automated JVM** | Local / CI JVM (`./gradlew testDebugUnitTest`) | Pure Kotlin state machine, coordinator logic, fake repositories, non-blocking cancellation, negative-control filter contracts |
+| **T2 — Android Instrumented (Emulator)** | Headless/local Android Emulator (API 26 & API 33/34/36) | Room DB/DAO/FK/migration tests, Compose UI permission flows, stub FGS lifecycle & notification channel creation |
+| **T3 — Physical Device** | Real Android phone (exact model TBD — **`M1-OD-14`**) | Real permission prompts, `POST_NOTIFICATIONS`-denied Task Manager stop UX, process kill recovery, OEM behavior, and (in **M2+**) screen-off mic capture & ambient acoustics |
+
+---
+
+## 2. M1 Test Matrix
+
+### A. Session State Machine & Coordinator (`T1 — Automated JVM`)
+
+| ID | Scenario | Expected Result | Tier |
+|---|---|---|---|
+| **UT-01** | Every valid transition (`T1`–`T12` in [`M1_DOMAIN_AND_SESSION_DESIGN.md`](M1_DOMAIN_AND_SESSION_DESIGN.md)) | Exact target state & side effects emitted | T1 |
+| **UT-02** | Reject every invalid transition (`IDLE`+Pause/Resume/Stop, `STARTING`+Start, `LISTENING`+Start/Resume, `PAUSED`+Pause, `ERROR`+Start/Resume/Pause) | Deterministic no-op or typed rejection; zero duplicate FGS launches; no crash | T1 |
+| **UT-03** | `PAUSED` + `Resume(isAppVisible = false)` | Rejected with `ForegroundRequired`; zero FGS start attempts | T1 |
+| **UT-04** | `PAUSED` + `Resume(hasRecordAudio = false)` | Rejected with `MicPermissionDenied`; zero FGS start attempts | T1 |
+| **UT-05** | Pause immediately releases capture & clears buffers | `stopAndClearBuffers()` invoked before `PAUSED` emitted; FGS stop issued; session persisted as `PAUSED` | T1 |
+| **UT-06** | **Stop & Pause responsiveness during hanging dictionary lookup** | Inject fake `DictionaryProvider` suspended on `CompletableDeferred` (never completes). Invoke `Pause` / `Stop`. Assert state reaches `PAUSED` / `STOPPED` and stub capture releases **immediately** (virtual time < 50 ms, zero deadlock) | T1 |
+| **UT-07** | Network failure inside fake `DictionaryProvider` (`IOException`, timeout, 404, 429, malformed) | Never alters `SessionState`, never throws into `ReadingSessionService`, never blocks audio teardown | T1 |
+| **UT-08** | Double-tap `Start` and double-tap `Stop` (idempotency) | Only one session/FGS start; second `Stop` is a clean no-op | T1 |
+| **UT-09** | Racing `Pause` + `Stop` issued concurrently | Serialized by `Mutex`; consistent terminal state (`STOPPED`), zero orphaned FGS | T1 |
+| **UT-10** | Cold-launch `reconcileOrphanedSessions()` with DB rows in `STARTING`, `LISTENING`, `PAUSED`, `STOPPED` | Only `STARTING` & `LISTENING` move to `ERROR(ServiceInterrupted)`; `PAUSED` & `STOPPED` untouched; **zero auto-resume** | T1 |
+| **UT-11** | Duplicate `RecognitionEvent` handling (stub event contract test) | Contract accepts identical normalized word only once per simulated cooldown window *(production filter tuned in M3)* | T1 |
+| **UT-12** | Nullable `confidence: Float?` preservation | `null` confidence stays `null` through coordinator → `SessionWord` mapping (never coerced to `0.0`) | T1 |
+| **UT-13** | DB write failure during `Pause` / `Stop` | Error surfaced as `PersistenceFailure`; microphone/FGS teardown **still completes** | T1 |
+
+### B. Room Database, Transactions & Deletion Invariants (`T2 — Emulator`, plus fake-repo logic in `T1`)
+
+| ID | Scenario | Expected Result | Tier |
+|---|---|---|---|
+| **DB-01** | Cache upsert & case-normalized lookup | Single row per `normalized_word`; instant offline read | T2 |
+| **DB-02** | **Clear dictionary cache invariant** | Saved vocabulary snapshot **100% preserved & readable offline**; sessions & `session_words` **100% preserved** | T2 |
+| **DB-03** | **Delete saved word invariant** | Dictionary cache row **100% preserved**; session history & `session_words` **100% preserved** | T2 |
+| **DB-04** | **Delete single session invariant** | Target session + its `session_words` cascade-deleted; other sessions, dictionary cache & saved vocabulary **100% preserved** | T2 |
+| **DB-05** | **Clear all session history invariant** | All sessions & `session_words` deleted; dictionary cache & saved vocabulary **100% preserved** | T2 |
+| **DB-06** | Save same word twice (unique index check) | Clean upsert; 1 row in `saved_vocabulary_items`; no crash | T2 |
+| **DB-07** | `recordAcceptedWord()` atomic transaction | Inserts `session_words` AND increments `words_accepted_count`; simulated failure rolls back **both** | T2 |
+| **DB-08** | `session_words` with `NOT_FOUND` / `OFFLINE` and no cache row | Inserts cleanly (soft key, no hard FK failure); `confidence = NULL` stored as SQL `NULL` | T2 |
+| **DB-09** | `MigrationTestHelper` v1 schema verification | Exported `1.json` matches compiled `WordWhisperDatabase` schema verbatim; `PRAGMA foreign_keys` verified active; test-only migration harness verified | T2 |
+
+### C. Permissions, FGS Lifecycle & Notifications (`T2 — Emulator` & `T3 — Physical Device`)
+
+| ID | Scenario | Expected Result | Tier |
+|---|---|---|---|
+| **FG-01** | Start denied when `RECORD_AUDIO` not granted | Rationale shown; stays `IDLE`; zero FGS start attempt; no crash | T2 + T3 |
+| **FG-02** | Mid-session `RECORD_AUDIO` revocation | No crash; service tears down; state transitions to `ERROR(MicPermissionRevoked)` on return | T3 (and T2 where scriptable) |
+| **FG-03** | `POST_NOTIFICATIONS` **granted** (API 33+) | `reading_session_ongoing` visible in drawer with Pause & Stop; separate from `word_lookup_results` channel | T2 + T3 |
+| **FG-04** | `POST_NOTIFICATIONS` **denied** (API 33+) | Pre-session disclosure shown; `startForeground()` still succeeds without crash; no drawer notification promised; service visible & stoppable in system **FGS Task Manager**; screen-off result notifications **not** claimed | T3 (smoke in T2) |
+| **FG-05** | Foreground-service startup failure (`SecurityException` / `ForegroundServiceStartNotAllowedException`) | Simulated via unit/service test; transitions cleanly to `ERROR(ForegroundStartRejected)`; no silent background retry | T1 + T2 |
+| **FG-06** | Pause from ongoing notification action | Stops stub capture, stops FGS, removes ongoing notification, persists `PAUSED`; reopening app shows `PAUSED` requiring visible Resume tap | T2 + T3 |
+| **FG-07** | Rapid Pause → Resume race test | Clean shutdown of previous service instance before new FGS starts `LISTENING`; no leaked notification or crash | T2 + T3 |
+| **FG-08** | Process kill (via `adb shell am kill` or Task Manager Stop) | Service does **not** silently restart (`START_NOT_STICKY`); next launch reconciles session to `ERROR(ServiceInterrupted)` | T2 + T3 |
+| **FG-09** | Merged-manifest & dependency hygiene audit (`PAC-01`, `PAC-09`, `AC-13`) | Zero prohibited permissions (`RECEIVE_BOOT_COMPLETED`, `USE_FULL_SCREEN_INTENT`, `WAKE_LOCK`, location, contacts, camera, storage, `AD_ID`); `usesCleartextTraffic="false"`; zero TTS/analytics/cloud-STT SDKs | T1 (Gradle/manifest check) |
+
+### D. Recognition Negative Controls *(Defined Now — Executed in **M2/M3**, NOT M1)*
+
+Because M1 has **no real STT engine**, negative-control audio tests are **planned** for M2/M3 rather than claimed in M1:
+
+| ID | Negative-Control Category | Purpose | Planned Milestone |
+|---|---|---|---|
+| **NC-01** | Isolated English word spoken by **another person** | Measure unavoidable ambient false triggers (no speaker ID verification) | M2 |
+| **NC-02** | Ordinary sentences & sentence fragments | Verify duration/endpoint/multi-token gates reject conversational speech | M2 / M3 |
+| **NC-03** | Television / podcast / audiobook playback | Measure false-trigger rate/hr under media audio | M2 |
+| **NC-04** | Nearby background conversation | Measure false-trigger rate/hr under room chatter | M2 |
+| **NC-05** | Silence & environmental noise (fan, page rustle) | Confirm VAD gates non-speech cleanly | M2 |
+| **NC-06** | Accidental speech (coughs, throat clearing, filler words) | Verify `minSpeechDurationMs` & policy filtering | M2 / M3 |
+| **NC-07** | Ambiguous / mispronounced rare word | Verify **no** dictionary-based silent autocorrection | M3 |
+
+---
+
+## 3. Verification Commands (Future M1 Implementation PR)
+
+*(To be executed and reported verbatim in the M1 **implementation** PR — NOT run in this docs-only planning PR.)*
+
+- `./gradlew testDebugUnitTest`
+- `./gradlew connectedDebugAndroidTest` *(emulator / attached physical device)*
+- `./gradlew :app:dependencies --configuration debugRuntimeClasspath` *(verify zero analytics/paid/cloud SDKs)*
+- Inspect `app/build/intermediates/merged_manifests/debug/processDebugMainManifest/AndroidManifest.xml` *(verify `PAC-01` & `PAC-09`)*
+- `adb shell am kill <pkg>` *(verify `START_NOT_STICKY` process-death recovery)*
+
+---
+
+## 4. Reporting Rule
+
+In the future M1 implementation PR, report exact commands, full pass/fail/skip counts, device API level/model for any T3 checks, and clearly list any test that could **not** be run in the available environment. Never mark T3 physical-device checks as passed based on emulator runs alone.
