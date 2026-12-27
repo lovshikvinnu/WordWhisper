@@ -11,6 +11,7 @@ import com.wordwhisper.domain.usecase.LookupWordUseCase
 import com.wordwhisper.domain.usecase.ObserveSavedWordsUseCase
 import com.wordwhisper.domain.usecase.RemoveSavedWordUseCase
 import com.wordwhisper.domain.usecase.SaveWordUseCase
+import com.wordwhisper.domain.util.FuzzyWordMatcher
 import com.wordwhisper.service.ReadingSessionController
 
 /**
@@ -18,11 +19,24 @@ import com.wordwhisper.service.ReadingSessionController
  */
 class AppContainer(context: Context) {
 
+    private val appContext: Context = context.applicationContext
+
     private val database: WordWhisperDatabase = Room.databaseBuilder(
-        context.applicationContext,
+        appContext,
         WordWhisperDatabase::class.java,
         WordWhisperDatabase.DATABASE_NAME,
     ).build()
+
+    // Lazily loaded off the main thread on first spoken-word or fuzzy fallback lookup.
+    private val fuzzyWordMatcherLazy: FuzzyWordMatcher? by lazy {
+        runCatching {
+            appContext.assets.open("wordlist_en.txt").use { stream ->
+                FuzzyWordMatcher.fromStream(stream)
+            }
+        }.getOrNull()
+    }
+
+    fun getFuzzyWordMatcher(): FuzzyWordMatcher? = fuzzyWordMatcherLazy
 
     private val apiClient: DictionaryApiClient = FreeDictionaryApiClient()
 
@@ -30,6 +44,7 @@ class AppContainer(context: Context) {
         cachedDefinitionDao = database.cachedDefinitionDao(),
         savedWordDao = database.savedWordDao(),
         apiClient = apiClient,
+        wordMatcherProvider = ::getFuzzyWordMatcher,
     )
 
     val lookupWordUseCase: LookupWordUseCase = LookupWordUseCase(dictionaryRepository)

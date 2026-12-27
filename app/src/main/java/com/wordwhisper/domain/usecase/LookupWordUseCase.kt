@@ -6,5 +6,8 @@ import com.wordwhisper.domain.repository.DictionaryRepository
 class LookupWordUseCase(
     private val repository: DictionaryRepository,
 ) {
-    suspend operator fun invoke(word: String): LookupResult = repository.lookupWord(word)
+    suspend operator fun invoke(
+        word: String,
+        isSpokenWord: Boolean = false,
+    ): LookupResult = repository.lookupWord(word, isSpokenWord = isSpokenWord)
 }

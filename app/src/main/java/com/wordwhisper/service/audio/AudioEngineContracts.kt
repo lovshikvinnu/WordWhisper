@@ -1,6 +1,15 @@
 package com.wordwhisper.service.audio
 
 /**
+ * A speech segment emitted by [VadEngine].
+ * [startSample] is the 0-based stream sample index where speech began (or `-1L` if unavailable).
+ */
+class VadSpeechSegment(
+    val startSample: Long,
+    val samples: FloatArray,
+)
+
+/**
  * Abstraction over voice activity detection (Silero VAD) so the audio pipeline
  * can be unit-tested on JVM without native .so libraries.
  */
@@ -8,7 +17,7 @@ interface VadEngine {
     val windowSize: Int
     fun acceptWaveform(samples: FloatArray)
     fun hasSpeechSegment(): Boolean
-    fun popSpeechSegment(): FloatArray?
+    fun popSpeechSegment(): VadSpeechSegment?
     fun flush()
     fun reset()
     fun release()

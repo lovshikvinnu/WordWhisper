@@ -8,4 +8,6 @@ data class WordDefinition(
     val example: String?,
     val cachedAt: Long,
     val fromCache: Boolean,
+    val heardAs: String? = null,
+    val suggestions: List<String> = emptyList(),
 )

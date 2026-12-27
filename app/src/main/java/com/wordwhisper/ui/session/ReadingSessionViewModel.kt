@@ -28,6 +28,7 @@ data class ReadingSessionUiState(
     val isCurrentWordSaved: Boolean = false,
     val errorMessage: String? = null,
     val infoMessage: String? = null,
+    val notFoundSuggestions: List<String> = emptyList(),
 )
 
 class ReadingSessionViewModel(
@@ -63,7 +64,7 @@ class ReadingSessionViewModel(
         viewModelScope.launch {
             sessionController.recognizedWords.collect { spokenWord ->
                 _uiState.update { it.copy(query = spokenWord) }
-                performLookup(spokenWord)
+                performLookup(spokenWord, isSpokenWord = true)
             }
         }
     }
@@ -86,10 +87,15 @@ class ReadingSessionViewModel(
     }
 
     fun onLookupWord() {
-        performLookup(_uiState.value.query)
+        performLookup(_uiState.value.query, isSpokenWord = false)
     }
 
-    private fun performLookup(rawWord: String) {
+    fun onSuggestionSelected(word: String) {
+        _uiState.update { it.copy(query = word) }
+        performLookup(word, isSpokenWord = false)
+    }
+
+    private fun performLookup(rawWord: String, isSpokenWord: Boolean) {
         lookupJob?.cancel()
         lookupJob = viewModelScope.launch {
             _uiState.update {
@@ -97,10 +103,11 @@ class ReadingSessionViewModel(
                     isLoading = true,
                     errorMessage = null,
                     infoMessage = null,
+                    notFoundSuggestions = emptyList(),
                 )
             }
 
-            when (val result = lookupWordUseCase(rawWord)) {
+            when (val result = lookupWordUseCase(rawWord, isSpokenWord = isSpokenWord)) {
                 is LookupResult.Success -> {
                     val definition = result.definition
                     _uiState.update {
@@ -109,6 +116,7 @@ class ReadingSessionViewModel(
                             currentDefinition = definition,
                             errorMessage = null,
                             infoMessage = null,
+                            notFoundSuggestions = emptyList(),
                         )
                     }
                     observeSavedStatus(definition.word)
@@ -123,6 +131,7 @@ class ReadingSessionViewModel(
                             isCurrentWordSaved = false,
                             errorMessage = null,
                             infoMessage = "No definition found for \"${result.word}\".",
+                            notFoundSuggestions = result.suggestions,
                         )
                     }
                 }
@@ -136,6 +145,7 @@ class ReadingSessionViewModel(
                             isCurrentWordSaved = false,
                             errorMessage = result.message,
                             infoMessage = null,
+                            notFoundSuggestions = emptyList(),
                         )
                     }
                 }
@@ -146,6 +156,7 @@ class ReadingSessionViewModel(
                             isLoading = false,
                             errorMessage = null,
                             infoMessage = "Enter a word to look up.",
+                            notFoundSuggestions = emptyList(),
                         )
                     }
                 }

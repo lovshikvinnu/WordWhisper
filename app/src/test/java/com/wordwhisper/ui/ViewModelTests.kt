@@ -156,7 +156,7 @@ class ViewModelTests {
     private class FakeDictionaryRepository : DictionaryRepository {
         private val saved = MutableStateFlow<Map<String, SavedWord>>(emptyMap())
 
-        override suspend fun lookupWord(rawWord: String): LookupResult {
+        override suspend fun lookupWord(rawWord: String, isSpokenWord: Boolean): LookupResult {
             val normalized = rawWord.trim().lowercase()
             if (normalized.isEmpty()) return LookupResult.EmptyInput
             return LookupResult.Success(

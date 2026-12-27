@@ -68,4 +68,59 @@ class SpokenWordFilterTest {
         now += 200L
         assertEquals("vivid", filter.filter("vivid"))
     }
+
+    @Test
+    fun `ignores stop words and common whisper hallucinations`() {
+        val filter = SpokenWordFilter()
+        val ignored = listOf(
+            "a", "An.", "THE", "That!", "this", "it", "is",
+            "and", "or", "you", "Thank you.", "thanks", "Bye!", "okay", "OK",
+        )
+        ignored.forEach { sample ->
+            assertNull("Expected '$sample' to be filtered out", filter.filter(sample))
+        }
+    }
+
+    @Test
+    fun `rejected stop words do not reset debounce for previous word`() {
+        var now = 1_000L
+        val filter = SpokenWordFilter(debounceWindowMs = 5_000L, clock = { now })
+
+        assertEquals("cerebellum", filter.filter("Cerebellum."))
+        now += 1_000L
+        assertNull(filter.filter("Thank you!"))
+        now += 1_000L
+        assertNull(filter.filter("cerebellum"))
+        now += 3_000L
+        assertEquals("cerebellum", filter.filter("cerebellum"))
+    }
+
+    @Test
+    fun `reports rejection reasons via callback`() {
+        var now = 1_000L
+        val reasons = mutableListOf<String>()
+        val filter = SpokenWordFilter(
+            maxWords = 2,
+            debounceWindowMs = 5_000L,
+            clock = { now },
+            onRejected = { _, normalized, reason -> reasons.add("$normalized:$reason") },
+        )
+
+        assertNull(filter.filter("   "))
+        assertNull(filter.filter("Thank you!"))
+        assertNull(filter.filter("one two three"))
+        assertEquals("rendezvous", filter.filter("Rendezvous"))
+        now += 500L
+        assertNull(filter.filter("rendezvous"))
+
+        assertEquals(
+            listOf(
+                ":empty",
+                "thank you:stopWord",
+                "one two three:wordCount=3>2",
+                "rendezvous:debounced",
+            ),
+            reasons,
+        )
+    }
 }

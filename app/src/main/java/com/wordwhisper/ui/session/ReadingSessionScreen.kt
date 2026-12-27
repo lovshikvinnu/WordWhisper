@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -160,6 +163,8 @@ fun ReadingSessionScreen(
                 StatusMessageCard(
                     text = uiState.infoMessage!!,
                     isError = false,
+                    suggestions = uiState.notFoundSuggestions,
+                    onSuggestionClick = viewModel::onSuggestionSelected,
                 )
             }
 
@@ -168,6 +173,7 @@ fun ReadingSessionScreen(
                     definition = uiState.currentDefinition!!,
                     isSaved = uiState.isCurrentWordSaved,
                     onToggleSave = viewModel::onToggleSaveCurrentWord,
+                    onSuggestionClick = viewModel::onSuggestionSelected,
                 )
             }
 
@@ -406,11 +412,14 @@ private fun LookupSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StatusMessageCard(
     text: String,
     isError: Boolean,
     onRetry: (() -> Unit)? = null,
+    suggestions: List<String> = emptyList(),
+    onSuggestionClick: (String) -> Unit = {},
 ) {
     val containerColor = if (isError) {
         MaterialTheme.colorScheme.errorContainer
@@ -438,6 +447,26 @@ private fun StatusMessageCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = contentColor,
             )
+            if (suggestions.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Did you mean?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = contentColor,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        suggestions.forEach { suggestion ->
+                            SuggestionChip(
+                                onClick = { onSuggestionClick(suggestion) },
+                                label = { Text(suggestion) },
+                            )
+                        }
+                    }
+                }
+            }
             if (isError && onRetry != null) {
                 OutlinedButton(onClick = onRetry) {
                     Text("Retry")

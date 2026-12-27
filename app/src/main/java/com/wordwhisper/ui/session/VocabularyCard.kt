@@ -2,6 +2,8 @@ package com.wordwhisper.ui.session
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,11 +31,13 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import com.wordwhisper.domain.model.WordDefinition
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VocabularyCard(
     definition: WordDefinition,
     isSaved: Boolean,
     onToggleSave: () -> Unit,
+    onSuggestionClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     ElevatedCard(
@@ -59,6 +63,14 @@ fun VocabularyCard(
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
+                    if (!definition.heardAs.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Heard: \"${definition.heardAs}\"",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
                     if (!definition.phonetic.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -107,6 +119,27 @@ fun VocabularyCard(
                     style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+
+            if (definition.suggestions.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Did you mean?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        definition.suggestions.forEach { suggestion ->
+                            SuggestionChip(
+                                onClick = { onSuggestionClick(suggestion) },
+                                label = { Text(suggestion) },
+                            )
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(4.dp))

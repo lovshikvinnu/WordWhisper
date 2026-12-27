@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineNemoEncDecCtcModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
@@ -13,21 +14,75 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
 import com.wordwhisper.BuildConfig
 import java.io.IOException
 
-object SherpaModelAssets {
-    const val SILERO_VAD_MODEL = "models/silero_vad.onnx"
-    const val WHISPER_ENCODER = "models/whisper-tiny.en/tiny.en-encoder.int8.onnx"
-    const val WHISPER_DECODER = "models/whisper-tiny.en/tiny.en-decoder.int8.onnx"
-    const val WHISPER_TOKENS = "models/whisper-tiny.en/tiny.en-tokens.txt"
-
-    val requiredFiles: List<String> = listOf(
-        SILERO_VAD_MODEL,
-        WHISPER_ENCODER,
-        WHISPER_DECODER,
-        WHISPER_TOKENS,
+sealed class AsrModelSpec(
+    val label: String,
+    val files: List<String>,
+) {
+    data class NemoCtc(
+        val modelLabel: String,
+        val model: String,
+        val tokens: String,
+    ) : AsrModelSpec(
+        label = modelLabel,
+        files = listOf(model, tokens),
     )
 
-    fun findMissing(assetManager: AssetManager): List<String> =
-        requiredFiles.filter { assetPath -> !assetExists(assetManager, assetPath) }
+    data class Whisper(
+        val modelLabel: String,
+        val encoder: String,
+        val decoder: String,
+        val tokens: String,
+    ) : AsrModelSpec(
+        label = modelLabel,
+        files = listOf(encoder, decoder, tokens),
+    )
+}
+
+object SherpaModelAssets {
+    const val SILERO_VAD_MODEL = "models/silero_vad.onnx"
+
+    val PARAKEET_EN = AsrModelSpec.NemoCtc(
+        modelLabel = "parakeet-tdt-ctc-110m-en (int8)",
+        model = "models/parakeet-tdt-ctc-110m-en/model.int8.onnx",
+        tokens = "models/parakeet-tdt-ctc-110m-en/tokens.txt",
+    )
+
+    val WHISPER_BASE_EN = AsrModelSpec.Whisper(
+        modelLabel = "whisper-base.en (int8)",
+        encoder = "models/whisper-base.en/base.en-encoder.int8.onnx",
+        decoder = "models/whisper-base.en/base.en-decoder.int8.onnx",
+        tokens = "models/whisper-base.en/base.en-tokens.txt",
+    )
+
+    val WHISPER_TINY_EN = AsrModelSpec.Whisper(
+        modelLabel = "whisper-tiny.en (int8)",
+        encoder = "models/whisper-tiny.en/tiny.en-encoder.int8.onnx",
+        decoder = "models/whisper-tiny.en/tiny.en-decoder.int8.onnx",
+        tokens = "models/whisper-tiny.en/tiny.en-tokens.txt",
+    )
+
+    /** Ordered by preference: Parakeet CTC first (low hallucination), then Whisper fallbacks. */
+    val preferredModels: List<AsrModelSpec> = listOf(
+        PARAKEET_EN,
+        WHISPER_BASE_EN,
+        WHISPER_TINY_EN,
+    )
+
+    fun resolveAvailableModel(assetManager: AssetManager): AsrModelSpec? =
+        preferredModels.firstOrNull { spec ->
+            spec.files.all { path -> assetExists(assetManager, path) }
+        }
+
+    fun findMissing(assetManager: AssetManager): List<String> {
+        val missing = mutableListOf<String>()
+        if (!assetExists(assetManager, SILERO_VAD_MODEL)) {
+            missing.add(SILERO_VAD_MODEL)
+        }
+        if (resolveAvailableModel(assetManager) == null) {
+            missing.addAll(PARAKEET_EN.files)
+        }
+        return missing
+    }
 
     private fun assetExists(assetManager: AssetManager, path: String): Boolean =
         try {
@@ -48,11 +103,15 @@ class SherpaVadEngine(
 
     override fun hasSpeechSegment(): Boolean = !vad.empty()
 
-    override fun popSpeechSegment(): FloatArray? {
+    override fun popSpeechSegment(): VadSpeechSegment? {
         if (vad.empty()) return null
-        val samples = vad.front().samples
+        val front = vad.front()
+        val segment = VadSpeechSegment(
+            startSample = front.start,
+            samples = front.samples,
+        )
         vad.pop()
-        return samples
+        return segment
     }
 
     override fun flush() {
@@ -103,7 +162,8 @@ class SherpaAudioPipelineFactory(
 
     override fun create(): Result<AudioEngines> {
         val missing = SherpaModelAssets.findMissing(assetManager)
-        if (missing.isNotEmpty()) {
+        val selectedModel = SherpaModelAssets.resolveAvailableModel(assetManager)
+        if (missing.isNotEmpty() || selectedModel == null) {
             Log.w(TAG, "Missing offline models: ${missing.joinToString()}")
             return Result.failure(MissingModelsException(missing))
         }
@@ -112,14 +172,14 @@ class SherpaAudioPipelineFactory(
         var createdRecognizer: OfflineRecognizer? = null
 
         return try {
-            Log.d(TAG, "Initializing Silero VAD and Whisper tiny.en (int8)...")
-            // Tuned for isolated single words / short vocabulary lookups.
+            Log.d(TAG, "Initializing Silero VAD and ${selectedModel.label}...")
+            // Tuned for isolated single words with soft leading consonants (/s/, /f/, /th/).
             val vadConfig = VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = SherpaModelAssets.SILERO_VAD_MODEL,
-                    threshold = 0.5f,
-                    minSilenceDuration = 0.5f,
-                    minSpeechDuration = 0.2f,
+                    threshold = 0.4f,
+                    minSilenceDuration = 0.6f,
+                    minSpeechDuration = 0.15f,
                     windowSize = AudioPipelineProcessor.DEFAULT_WINDOW_SIZE,
                     maxSpeechDuration = 5.0f,
                 ),
@@ -131,23 +191,36 @@ class SherpaAudioPipelineFactory(
 
             createdVad = Vad(assetManager = assetManager, config = vadConfig)
 
+            val modelConfig = when (selectedModel) {
+                is AsrModelSpec.NemoCtc -> OfflineModelConfig(
+                    nemo = OfflineNemoEncDecCtcModelConfig(
+                        model = selectedModel.model,
+                    ),
+                    tokens = selectedModel.tokens,
+                    numThreads = 2,
+                    provider = "cpu",
+                    debug = false,
+                )
+                is AsrModelSpec.Whisper -> OfflineModelConfig(
+                    whisper = OfflineWhisperModelConfig(
+                        encoder = selectedModel.encoder,
+                        decoder = selectedModel.decoder,
+                        language = "en",
+                        task = "transcribe",
+                    ),
+                    tokens = selectedModel.tokens,
+                    numThreads = 2,
+                    provider = "cpu",
+                    debug = false,
+                )
+            }
+
             val recognizerConfig = OfflineRecognizerConfig(
                 featConfig = FeatureConfig(
                     sampleRate = AudioPipelineProcessor.DEFAULT_SAMPLE_RATE,
                     featureDim = 80,
                 ),
-                modelConfig = OfflineModelConfig(
-                    whisper = OfflineWhisperModelConfig(
-                        encoder = SherpaModelAssets.WHISPER_ENCODER,
-                        decoder = SherpaModelAssets.WHISPER_DECODER,
-                        language = "en",
-                        task = "transcribe",
-                    ),
-                    tokens = SherpaModelAssets.WHISPER_TOKENS,
-                    numThreads = 2,
-                    provider = "cpu",
-                    debug = false,
-                ),
+                modelConfig = modelConfig,
                 decodingMethod = "greedy_search",
             )
 
@@ -156,7 +229,7 @@ class SherpaAudioPipelineFactory(
                 config = recognizerConfig,
             )
 
-            Log.d(TAG, "Offline speech engines initialized successfully.")
+            Log.d(TAG, "Offline speech engines initialized successfully (${selectedModel.label}).")
 
             Result.success(
                 AudioEngines(

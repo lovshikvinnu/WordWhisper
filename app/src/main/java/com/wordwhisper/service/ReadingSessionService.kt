@@ -228,11 +228,24 @@ class ReadingSessionService : Service() {
             return null
         }
 
+        val wordMatcher = (application as WordWhisperApp).container.getFuzzyWordMatcher()
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "FuzzyWordMatcher loaded words=${wordMatcher?.size ?: 0}")
+        }
+
         audioEngines = engines
         return AudioPipelineProcessor(
             vad = engines.vad,
             recognizer = engines.recognizer,
-            wordFilter = SpokenWordFilter(),
+            wordFilter = SpokenWordFilter(
+                maxWords = SpokenWordFilter.DEFAULT_MAX_WORDS_WITH_MATCHER,
+                wordMatcher = wordMatcher,
+                onRejected = { _, normalized, reason ->
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "rejected=\"$normalized\" ($reason)")
+                    }
+                },
+            ),
             sampleRate = SAMPLE_RATE,
         ).also { created ->
             pipelineProcessor = created
