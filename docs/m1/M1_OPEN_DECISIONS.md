@@ -9,29 +9,29 @@
 
 | ID | Decision Topic | Recommended Option | Owner | Resolution Milestone |
 |---|---|---|---|---|
-| **M1-OD-01** | Room `2.8.4` vs. Room `3.0.3` (`androidx.room3`) | Room `2.8.4` | ChatGPT | G1 (M1 start) |
-| **M1-OD-02** | `minSdk`: `26` vs. `24` vs. `29` | `minSdk = 26` | ChatGPT + Product Owner | G1 (M1 start) |
-| **M1-OD-03** | AGP `8.13.2` + `compileSdk 36` vs. AGP `9.x` + `compileSdk 37` | AGP `8.13.2` + `compileSdk 36` | ChatGPT | G1 (M1 start) |
-| **M1-OD-04** | HTTP client version: `OkHttp 4.12.1` vs. `5.5.1` (or Retrofit/Ktor) | `OkHttp` (defer runtime dep to M3) | ChatGPT | M3 planning |
-| **M1-OD-05** | DI strategy: Manual `AppContainer` vs. Hilt (`ADR-012`) | Manual `AppContainer` | ChatGPT | G1 (M1 start) |
-| **M1-OD-06** | `android:allowBackup="false"` vs. `true` | `allowBackup="false"` | Product Owner + ChatGPT | G1 (M1 start) |
-| **M1-OD-07** | Saved vocabulary storage: Snapshot on Save + `meanings_json` vs. Shared table / normalized child tables (`ADR-013`) | Snapshot on Save + versioned `meanings_json` | ChatGPT | G1 (M1 start) |
-| **M1-OD-08** | Compose BOM: `2026.01.00` vs. `2026.04.01` | `2026.01.00` | ChatGPT | G1 (M1 start) |
-| **M1-OD-09** | Phase 0 editorial amendment (`docs/PRODUCT_REQUIREMENTS.md:23`) | Amend in separate small docs-only PR | ChatGPT + Product Owner | Before M2 (non-blocking) |
-| **M1-OD-10** | Saving an uncached word (`NOT_FOUND` / `OFFLINE`) into `saved_vocabulary_items` | Allow empty-meanings placeholder snapshot vs. allow saving fetched words only | Product Owner | M1/M3 planning |
-| **M1-OD-11** | Exact state on `isClientSilenced()` (phone call / privacy toggle): `ERROR(CaptureSilenced)` vs. `PAUSED` | `ERROR(CaptureSilenced)` or explicit paused reason (decide before M2) | ChatGPT | M2 planning |
-| **M1-OD-12** | Whether `M1` declares `INTERNET` / `ACCESS_NETWORK_STATE` early or waits until M3 | Defer declaring to M3 (least privilege in M1) | ChatGPT | G1 (M1 start) |
-| **M1-OD-13** | Pre-session `POST_NOTIFICATIONS`-denied disclosure UX: inline every time vs. acknowledge-once + persistent banner | Persistent inline banner before Start (zero extra DataStore complexity in M1) | Product Owner | G1 (M1 start) |
-| **M1-OD-14** | Target physical Android test device specs (model, OS version, RAM, ABI, OEM skin) | Confirm user's real phone before M1/M2 device testing | Product Owner | M1 verification / M2 start |
+| **M1-OD-01** | Room `2.8.5` vs. Room `3.0.3` (`androidx.room3`) — *Proposed* | Room `2.8.5` | ChatGPT | G1 (M1 start) |
+| **M1-OD-02** | `minSdk`: `26` vs. `24` vs. `29` — *Proposed* | `minSdk = 26` | ChatGPT + Product Owner | G1 (M1 start) |
+| **M1-OD-03** | AGP `8.13.0` + Kotlin `2.3.0` + `compileSdk 36` vs. Kotlin `2.3.20` + AGP `9.0.0` (or `9.2+` / API `37`) — *Proposed* | AGP `8.13.0` + Kotlin `2.3.0` + `compileSdk 36` | ChatGPT | G1 (M1 start) |
+| **M1-OD-04** | HTTP client version: `OkHttp 4.12.1` vs. `5.5.1` (or Retrofit/Ktor) — *Proposed* | `OkHttp` (defer runtime dep to M3) | ChatGPT | M3 planning |
+| **M1-OD-05** | DI strategy: Manual `AppContainer` vs. Hilt (`ADR-012`) — *Proposed* | Manual `AppContainer` | ChatGPT | G1 (M1 start) |
+| **M1-OD-06** | `android:allowBackup="false"` vs. `true` — *Proposed* | `allowBackup="false"` | Product Owner + ChatGPT | G1 (M1 start) |
+| **M1-OD-07** | Saved vocabulary storage: Snapshot on Save + `meanings_json` vs. Shared table / normalized child tables (`ADR-013`) — *Proposed* | Snapshot on Save + versioned `meanings_json` | ChatGPT | G1 (M1 start) |
+| **M1-OD-08** | Compose BOM: `2026.01.00` vs. `2026.04.01` — *Proposed* | `2026.01.00` | ChatGPT | G1 (M1 start) |
+| **M1-OD-09** | Phase 0 editorial amendment (`docs/PRODUCT_REQUIREMENTS.md:23`) — *Proposed* | Amend in separate small docs-only PR | ChatGPT + Product Owner | Before M2 (non-blocking) |
+| **M1-OD-10** | Saving an uncached word (`NOT_FOUND` / `OFFLINE`) into `saved_vocabulary_items` — *Proposed* | Allow empty-meanings placeholder snapshot vs. allow saving fetched words only | Product Owner | M1/M3 planning |
+| **M1-OD-11** | Exact state on `isClientSilenced()` (phone call / privacy toggle): `ERROR(CaptureSilenced)` vs. `PAUSED` — *Proposed* | `ERROR(CaptureSilenced)` or explicit paused reason (decide before M2) | ChatGPT | M2 planning |
+| **M1-OD-12** | Whether `M1` declares `INTERNET` / `ACCESS_NETWORK_STATE` early or waits until M3 — *Proposed* | Defer declaring to M3 (least privilege in M1) | ChatGPT | G1 (M1 start) |
+| **M1-OD-13** | Pre-session `POST_NOTIFICATIONS`-denied disclosure UX: inline every time vs. acknowledge-once + persistent banner — *Proposed* | Persistent inline banner before Start (zero extra DataStore complexity in M1) | Product Owner | G1 (M1 start) |
+| **M1-OD-14** | Target physical Android test device specs (model, OS version, RAM, ABI, OEM skin) — *Open* | Confirm user's real phone before M1/M2 device testing | Product Owner | M1 verification / M2 start |
 
 ---
 
 ## Detailed Open Decisions
 
-### M1-OD-01 — Room Version (`2.8.4` vs. `3.0.3`)
+### M1-OD-01 — Room Version (`2.8.5` vs. `3.0.3`)
 - **Why it matters:** Room 3.0 (`androidx.room3`) is a major KMP-first rewrite with a new package namespace, KSP-only generation, mandatory `suspend`/`Flow` DAOs, and `SQLiteDriver` APIs replacing legacy `SupportSQLiteDatabase`.
-- **Options:** (A) `androidx.room:*:2.8.4` (mature Android-only maintenance line); (B) `androidx.room3:*:3.0.3` (modern KMP-first line).
-- **Recommended:** **Option A (`2.8.4`)** — proven Android tooling, `MigrationTestHelper` stability, zero KMP overhead for an Android-only MVP.
+- **Options:** (A) `androidx.room:*:2.8.5` (current stable Android `2.8` patch, released `2026-09-09`); (B) `androidx.room3:*:3.0.3` (modern KMP-first line).
+- **Recommended:** **Option A (`2.8.5`)** — proven Android tooling, `MigrationTestHelper` stability, closed-DB suspending query fix, zero KMP overhead for an Android-only MVP.
 - **Consequences:** If WordWhisper ever goes multiplatform, migrating from 2.x to `room3` requires a package/API migration later.
 - **Owner / Milestone:** ChatGPT · **G1**.
 
@@ -42,11 +42,11 @@
 - **Consequences:** Devices running Android 7.x or older cannot install WordWhisper.
 - **Owner / Milestone:** ChatGPT + Product Owner · **G1**.
 
-### M1-OD-03 — AGP & `compileSdk` Generation (`8.13.2` / `36` vs. `9.x` / `37`)
-- **Why it matters:** AGP 9.0 removes support for the legacy `org.jetbrains.kotlin.android` plugin in app modules and ties newer Compose BOMs (`2026.08+`) to `compileSdk 37`.
-- **Options:** (A) AGP `8.13.2` + Gradle `8.13` + `compileSdk/targetSdk 36` + Kotlin `2.3.0`; (B) AGP `9.x` + Gradle `9.x` + `compileSdk 37`.
-- **Recommended:** **Option A (`8.13.2` / `36`)** — conservative, battle-tested, supports Kotlin 2.3 & R8 without breaking-plugin churn.
-- **Consequences:** Revisit AGP 9 + API 37 in a dedicated maintenance milestone post-MVP.
+### M1-OD-03 — AGP, Kotlin & `compileSdk` Generation (`8.13.0` / `2.3.0` / `36` vs. `9.x` / `37`)
+- **Why it matters:** Kotlin `2.3.0`'s official compatibility table covers AGP `8.2.2–8.13.0` (not `8.13.2`). AGP `9.0+` removes support for the legacy `org.jetbrains.kotlin.android` plugin in app modules, and Lifecycle `2.11.x` / Compose BOM `2026.08+` tie to AGP `9.2+` / `compileSdk 37`.
+- **Options:** (A) AGP `8.13.0` + Gradle `8.13` + Kotlin `2.3.0` + `compileSdk/targetSdk 36`; (B) Kotlin `2.3.20` + AGP `9.0.0` (removes legacy Kotlin Android plugin); (C) AGP `9.2+` + `compileSdk 37`.
+- **Recommended:** **Option A (`8.13.0` / `2.3.0` / `36`)** — strictly inside Kotlin's documented compatibility range with zero breaking-plugin churn.
+- **Consequences:** Revisit Kotlin `2.3.20` / AGP `9.x` / API `37` in a dedicated maintenance milestone post-MVP.
 - **Owner / Milestone:** ChatGPT · **G1**.
 
 ### M1-OD-04 — HTTP Client & Version (`ADR-011`)
@@ -78,9 +78,9 @@
 - **Owner / Milestone:** ChatGPT · **G1**.
 
 ### M1-OD-08 — Jetpack Compose BOM (`2026.01.00` vs. `2026.04.01`)
-- **Why it matters:** `2026.04.01` (Compose 1.11) changes default Compose test dispatchers to `StandardTestDispatcher`; `2026.01.00` (Compose 1.10.x / Material 3 1.4) pairs conservatively with AGP 8.13.2 + Kotlin 2.3.0.
+- **Why it matters:** `2026.04.01` (Compose 1.11) changes default Compose test dispatchers to `StandardTestDispatcher`; `2026.01.00` (Compose 1.10.x / Material 3 1.4, released `2026-01-14`) pairs conservatively with AGP `8.13.0`, Kotlin `2.3.0`, Core `1.17.0`, Activity `1.12.2`, and Lifecycle `2.10.0`.
 - **Options:** (A) `2026.01.00`; (B) `2026.04.01`.
-- **Recommended:** **Option A (`2026.01.00`)** — stable early-2026 baseline aligned with Kotlin 2.3 + AGP 8.13.2.
+- **Recommended:** **Option A (`2026.01.00`)** — stable early-2026 baseline aligned with `compileSdk 36` and AGP `8.13.0`.
 - **Consequences:** Verify resolved transitive `minCompileSdk <= 36` on first Gradle sync.
 - **Owner / Milestone:** ChatGPT · **G1**.
 

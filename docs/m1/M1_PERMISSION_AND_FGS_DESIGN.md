@@ -55,10 +55,11 @@ Two **strictly separate** channels registered at app startup (API 26+ native; `m
 | `word_lookup_results` | Word definitions | `IMPORTANCE_DEFAULT` (or `LOW` — finalize in M4) | Silent, no vibration burst | `VISIBILITY_PRIVATE` (respects OS lock-screen privacy) | **Created in M1, unused until M4** (never wakes display, never uses `FULL_SCREEN_INTENT`). |
 
 ### Ongoing Notification Actions (M1 Stub)
-- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`) → stops stub capture, removes ongoing notification, calls `stopSelf()`, notifies `SessionCoordinator` to persist `PAUSED`.
-- **Stop action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_STOP`) → stops stub capture, removes ongoing notification, calls `stopSelf()`, notifies `SessionCoordinator` to persist `STOPPED`.
+- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`, carrying `sessionId` and `attemptId`). The service immediately runs its **own** teardown (`stopAndClearBuffers()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelf()`) and pushes `ServiceLifecycleEvent.Paused(sessionId, attemptId)` via non-blocking `eventSink.trySend(...)` to the `AppContainer` buffered `Channel`. `SessionCoordinator` then transitions `STOPPING(PAUSE) → PAUSED` and persists `PAUSED`.
+- **Stop action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_STOP`, carrying `sessionId` and `attemptId`). The service runs its **own** teardown and pushes `ServiceLifecycleEvent.Stopped(sessionId, attemptId)` via `eventSink.trySend(...)`. `SessionCoordinator` transitions `STOPPING(STOP) → STOPPED` and persists `STOPPED` + `endedAt`.
 - **Content tap** → opens main `Activity` (`FLAG_IMMUTABLE`).
 - **NO background Resume action:** Because **Pause stops the microphone FGS**, no ongoing notification remains during `PAUSED`, and no notification action ever attempts to restart microphone capture from the background.
+- **No Room/DB or HTTP inside `ReadingSessionService`:** Persistence is performed exclusively by `SessionCoordinator` / repositories after receiving the non-blocking event.
 
 ---
 
@@ -92,40 +93,65 @@ Two **strictly separate** channels registered at app startup (API 26+ native; `m
 
 ## 6. Start, Pause, Resume, Stop & Process-Death Sequences
 
-### Start / Resume (Visible Activity Required)
+### Start / Resume (Visible Activity Required — Both Call Sites Guarded)
 ```text
 User taps Start/Resume in visible Activity
   -> Evaluate PermissionSnapshot(hasRecordAudio, hasPostNotifications, isAppVisible = true)
   -> If !hasRecordAudio: stay IDLE/PAUSED, show rationale
-  -> If API 33+ && !hasPostNotifications: show reduced-mode disclosure
-  -> SessionStateMachine: -> STARTING (create/update ReadingSession row)
-  -> ContextCompat.startForegroundService(context, startIntent with sessionId)
-  -> Service.onStartCommand():
+  -> If API 33+ && !hasPostNotifications: show inline reduced-mode disclosure banner
+  -> Coordinator (locks stateMutex briefly -> generates sessionId + attemptId -> STARTING -> UNLOCKS)
+  -> Persist ReadingSession(STARTING)
+  -> serviceController.startSession(sessionId, attemptId):
+       try {
+           ContextCompat.startForegroundService(context, startIntent(sessionId, attemptId))
+           return Dispatched
+       } catch (SecurityException / ForegroundServiceStartNotAllowedException) {
+           return Failed(ForegroundStartRejected)  // CALLER-SITE failure!
+       }
+  -> If Failed: coordinator -> ERROR(ForegroundStartRejected), clear attemptId, persist ERROR + endedAt
+  -> If Dispatched -> Service.onStartCommand():
        try {
            ServiceCompat.startForeground(this, ID, ongoingNotification, MICROPHONE)
-           notify SessionCoordinator(ServiceStarted(sessionId)) -> LISTENING
-       } catch (SecurityException / ForegroundServiceStartNotAllowedException) {
-           notify SessionCoordinator(ServiceStartFailed(err)) -> ERROR
+           eventSink.trySend(Started(sessionId, attemptId))
+       } catch (SecurityException / ForegroundServiceStartNotAllowedException / MissingForegroundServiceTypeException) {
+           stopAndClearBuffers()
+           eventSink.trySend(StartFailed(sessionId, attemptId, err)) // SERVICE-SITE failure!
            stopSelf()
        }
+  -> Coordinator collector validates (state == STARTING && matching sessionId && attemptId):
+       - Match    -> LISTENING (persist LISTENING)
+       - Stale    -> ignore transition & call serviceController.requestStop(event.sessionId, event.attemptId)
 ```
 
-### Pause (In-App or Ongoing Notification Action)
+### Pause (In-App or Ongoing Notification Action — Explicit Ack Sequence)
 ```text
-Pause triggered (even if lookupScope has a pending job!)
-  -> Stop stub capture & clear transient buffers (M2: stop/release AudioRecord)
-  -> stopForeground(STOP_FOREGROUND_REMOVE)
-  -> stopSelf()
-  -> SessionCoordinator: cancel/detach lookupScope (NEVER await!), persist PAUSED
+In-app Pause:
+  Coordinator locks stateMutex: LISTENING -> STOPPING(pendingStopReason = PAUSE)
+  Coordinator UNLOCKS stateMutex: cancelChildren() on lookupScope (NEVER await!)
+  -> serviceController.requestPause(sessionId, attemptId)
+
+Service teardown (in-app command OR notification ACTION_PAUSE):
+  ReadingSessionService ONLY executes:
+    1. recognitionPipeline.stopAndClearBuffers()
+    2. stopForeground(STOP_FOREGROUND_REMOVE)
+    3. stopSelf()
+    4. eventSink.trySend(Paused(sessionId, attemptId)) // non-blocking Channel in AppContainer
+
+Coordinator collector receives Paused(sId, aId):
+  -> locks stateMutex: STOPPING(pending=PAUSE) -> PAUSED (UI reports PAUSED ONLY now!)
+  -> UNLOCKS stateMutex -> persists PAUSED in Room
   -> Resume requires opening WordWhisper visibly again!
 ```
 
 ### Stop (In-App or Ongoing Notification Action — Idempotent)
 ```text
-Stop triggered from STARTING, LISTENING, PAUSED, or ERROR
-  -> Stop stub capture & clear transient buffers
-  -> stopForeground(STOP_FOREGROUND_REMOVE) + stopSelf() (if running)
-  -> SessionCoordinator: cancel/detach lookupScope (NEVER await!), persist STOPPED + endedAt
+Stop triggered from STARTING, LISTENING, STOPPING(PAUSE), PAUSED, or ERROR:
+  -> If FGS running/starting: state -> STOPPING(pendingStopReason = STOP),
+     cancelChildren() on lookupScope (NEVER await!), serviceController.requestStop(sId, aId)
+  -> Service executes stopAndClearBuffers(), stopForeground(REMOVE), stopSelf(),
+     eventSink.trySend(Stopped(sId, aId))
+  -> Coordinator collector transitions -> STOPPED, persists STOPPED + endedAt
+  -> If already PAUSED/ERROR (no FGS running): finalize STOPPED + endedAt directly
 ```
 
 ### Revocation, Task Manager Kill & Process Death

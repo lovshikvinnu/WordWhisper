@@ -1,7 +1,7 @@
 # WordWhisper — M1 Room Database and Storage Design
 
 **Status:** Proposed (M1.4 planning specification; **no Room code or migrations created yet**)  
-**Database Engine:** AndroidX Room `2.8.4` (`androidx.room.*`, KSP `2.3.0`, `exportSchema = true`) — see [`M1_TOOLCHAIN_AND_DEPENDENCIES.md`](M1_TOOLCHAIN_AND_DEPENDENCIES.md) and **`M1-OD-01`**.  
+**Database Engine:** AndroidX Room `2.8.5` (`androidx.room.*`, KSP `2.3.6`, `exportSchema = true`) — see [`M1_TOOLCHAIN_AND_DEPENDENCIES.md`](M1_TOOLCHAIN_AND_DEPENDENCIES.md) and **`M1-OD-01`**.  
 **Traceability:** `FR-05`, `FR-07`, `AC-07`, `AC-08`, `AC-09`, `ADR-004`, `ADR-008`, `ADR-013`, `RISK-10`.
 
 > **Core invariant:** **Dictionary Cache**, **Saved Vocabulary**, and **Session History** are **three independently owned concepts**. No session record owns reusable dictionary payloads. Clearing cache, deleting a saved word, and deleting session history must each succeed independently without unintended side effects.

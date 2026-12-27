@@ -4,93 +4,74 @@
 **Research Verification Date:** `2026-12-27`  
 **Cost Constraint:** \$0 recurring cost; open-source/free dependencies only; no analytics, crash, ad, or cloud STT SDKs.
 
-> **Toolchain philosophy:** Select a **mutually compatible, conservative stable toolchain** rather than blindly chasing the absolute newest major version. Specifically, this plan recommends the mature **AGP 8.13.x + `compileSdk 36` + Kotlin 2.3.0 + Room 2.8.4** pairing over bleeding-edge AGP 9.x / `compileSdk 37` / Room 3.0.x breaking changes.
+> **Toolchain coherence guarantee:** Every version below belongs to **one mutually compatible, all-stable set** anchored on **`compileSdk 36` + AGP `8.13.0` + Gradle `8.13` + JDK `17` + Kotlin `2.3.0`**. Known published incompatibilities from the initial draft (`AGP 8.13.2` vs Kotlin `2.3.0`'s documented max `8.13.0`, `kotlinx-serialization-json:1.13.0` built on Kotlin `2.4.10`, `core:1.18.0` requiring API `36.1`, and `lifecycle:2.11.1` calling for AGP `9.2.0`) have been **resolved directly** below rather than deferred to Gradle sync.
 
 ---
 
-## 1. Android SDK & Build Toolchain Matrix
+## 1. Unified Compatibility Matrix (All-Stable, Coherent Set)
 
-| Component | Proposed Version | Official Source & Compatibility Basis | Rationale | Alternatives Considered |
+| Component / Artifact | Selected Version | Channel & Release Date | Documented Compatibility Range | Official Source |
 |---|---|---|---|---|
-| **`compileSdk`** | **`36`** (Android 16) | AGP 8.13 release notes (`developer.android.com/build/releases/past-releases/agp-8-13-0-release-notes`) — max supported API level is 36 | Targets current Android 16 platform APIs without forcing AGP 9 / Compose 1.12+ `compileSdk 37` churn | `37` (requires AGP 9.1.2+/9.2+ & newer Compose BOMs) |
-| **`targetSdk`** | **`36`** (Android 16) | Android 16 behavior changes (`developer.android.com/about/versions/16/behavior-changes-16`) | Ensures full compliance with Android 14/15/16 FGS microphone, notification, and job-quota rules from day one | `35` (defers API 36 quota/behavior compliance unnecessarily) |
-| **`minSdk`** | **`26`** (Android 8.0) | Native notification channels introduced at API 26; Room 2.8 requires API 23+; Vosk/sherpa-onnx modern builds commonly recommend API 24+ | Covers modern Android devices cleanly, avoids legacy pre-channel notification shims, supports `java.time` without desugaring; `AudioRecordingConfiguration.isClientSilenced()` guarded by `API >= 29` check | `24` (broader older-device reach, needs notification-channel & `java.time` checks); `29` (drops API 26–28 unnecessarily). See **`M1-OD-02`**. |
-| **JDK** | **`17`** | AGP 8.13 release notes (required JDK = 17) | Required baseline for AGP 8.13.x & Gradle 8.13 | JDK 21 (optional future check; verify AGP/KSP support first) |
-| **Gradle** | **`8.13`** | AGP 8.13 release notes (min/default Gradle = 8.13) | Exact default match for AGP 8.13.2 | Gradle 9.1+ (required only for AGP 9.0+) |
-| **Android Gradle Plugin (AGP)** | **`8.13.2`** | AGP 8.13 release notes (`developer.android.com`) — adds R8 support for Kotlin 2.3 | Final mature 8.x patch supporting `compileSdk 36`, Kotlin 2.3, and standard `org.jetbrains.kotlin.android` plugin | AGP 9.0–9.6 (deprecates `org.jetbrains.kotlin.android` in favor of built-in Kotlin; higher migration friction for MVP). See **`M1-OD-03`**. |
-| **Kotlin** | **`2.3.0`** | Kotlin releases (`kotlinlang.org`) — released Dec 2025; K2 compiler default; Compose Compiler bundled at matching version `2.3.0` | Stable K2 toolchain supported by AGP 8.13.2; aligns cleanly with KSP `2.3.0` and modern coroutines/serialization | Kotlin `2.2.x` (slightly older, requires Kotlin-prefixed KSP) |
-| **Compose Compiler Plugin** | **`2.3.0`** (matches Kotlin) | Kotlin 2.0+ bundled Compose Compiler Gradle plugin (`org.jetbrains.kotlin.plugin.compose`) | Zero separate `kotlinCompilerExtensionVersion` mismatch risk | N/A |
-| **KSP** | **`2.3.0`** (or latest `2.3.x` patch verified at sync) | KSP / Android developer docs — starting with KSP 2.3.0, KSP versioning decoupled from Kotlin patch prefix | Required for Room annotation processing; faster than KAPT | KAPT (legacy/slower; avoid for new project) |
+| **`compileSdk` / `targetSdk`** | **`36`** (Android 16) | Stable (`2025-06-10`) | Supported by AGP `8.13.0` (max API = `36`) | https://developer.android.com/about/versions/16/behavior-changes-16 |
+| **`minSdk`** | **`26`** (Android 8.0) | Stable | ≥ Room `2.8.x` (`23`), ≥ `sherpa-onnx`/`Vosk` modern builds (`24`); native notification channels & `java.time`; `isClientSilenced()` guarded by `API >= 29` | https://developer.android.com/jetpack/androidx/releases/room |
+| **JDK** | **`17`** | Stable LTS | Required baseline for AGP `8.13.0` & Gradle `8.13` | https://developer.android.com/build/releases/past-releases/agp-8-13-0-release-notes |
+| **Gradle** | **`8.13`** | Stable | AGP `8.13.0` min/default = `8.13`; Kotlin `2.3.0` supports `7.6.3–9.0.0` | https://kotlinlang.org/docs/gradle-configure-project.html |
+| **Android Gradle Plugin (AGP)** | **`8.13.0`** | Stable (`2025-09`) | Kotlin `2.3.0` fully supported AGP range = **`8.2.2–8.13.0`**; max API = `36` | https://developer.android.com/build/kotlin-support · https://kotlinlang.org/docs/gradle-configure-project.html |
+| **Kotlin (`org.jetbrains.kotlin.android`, Compose Compiler, Serialization Plugin)** | **`2.3.0`** | Stable (`2025-12-16`) | Gradle `7.6.3–9.0.0`; AGP **`8.2.2–8.13.0`**; K2 compiler default; Compose Compiler & Serialization plugins locked to `2.3.0` | https://kotlinlang.org/docs/gradle-configure-project.html |
+| **KSP (`com.google.devtools.ksp`)** | **`2.3.6`** | Stable (standalone KSP2 line) | KSP versioning decoupled from Kotlin patch since `2.3.0`; `2.3.x` supports Kotlin `2.2+` / `2.3.0+` | https://github.com/google/ksp/releases |
+| **`androidx.compose:compose-bom`** | **`2026.01.00`** | Stable (`2026-01-14`) | Compose `1.10.x` / Material 3 `1.4` line aligned with `compileSdk 36` & AGP `8.13.0` *(avoids `2026.08+` requiring `compileSdk 37` / AGP 9.x)* | https://developer.android.com/develop/ui/compose/bom |
+| **`androidx.core:core` / `core-ktx`** | **`1.17.0`** | Stable (`2025-08-13`) | Requires **`compileSdk 36+`**, AGP `8.9.1+`, KGP `2.0.0+` *(replaces `1.18.0`, which requires API `36.1`)* | https://developer.android.com/jetpack/androidx/releases/core |
+| **`androidx.activity:activity-compose`** | **`1.12.2`** | Stable (`2025-12-17`) | Compatible with `compileSdk 36` & Compose BOM `2026.01.00` *(replaces `1.13.1`)* | https://developer.android.com/jetpack/androidx/releases/activity |
+| **`androidx.lifecycle:*`** (`runtime-compose`, `viewmodel-compose`, `lifecycle-service`) | **`2.10.0`** | Stable (`2025-11-19`) | Compatible with `compileSdk 36` & AGP `8.13.0` *(replaces `2.11.1`, whose Compose compile-SDK reqs call for AGP `9.2.0`)* | https://developer.android.com/jetpack/androidx/releases/lifecycle |
+| **`androidx.navigation:navigation-compose`** | **`2.9.7`** | Stable (`2026-01-28`) | Navigation `2.9.x` line compatible with `compileSdk 36` & AGP `8.13.0` *(optional; minimal routing)* | https://developer.android.com/jetpack/androidx/releases/navigation |
+| **`androidx.room:*`** (`room-runtime`, `room-ktx`, `room-compiler` via KSP, `room-testing`) | **`2.8.5`** | Stable (`2026-09-09`) | Current stable `2.8` patch; minSdk `23+`, AGP `8.4+`; fixes closed-DB suspending query/invalidation error handling | https://developer.android.com/jetpack/androidx/releases/room |
+| **`org.jetbrains.kotlinx:kotlinx-coroutines-android` / `-core` / `-test`** | **`1.11.0`** *(alt: `1.10.2`, `2025-04-08`)* | Stable (`2026-05-09`) | Built with Kotlin `2.2.20`; forward-compatible with Kotlin `2.3.0` compiler metadata | https://github.com/Kotlin/kotlinx.coroutines/releases |
+| **`org.jetbrains.kotlinx:kotlinx-serialization-json`** | **`1.10.0`** | Stable (`2026-01-21`) | Built specifically in tandem with **Kotlin `2.3.0`** *(replaces `1.13.0`, which is based on Kotlin `2.4.10`)* | https://github.com/Kotlin/kotlinx.serialization/releases |
+| **`androidx.datastore:datastore-preferences`** *(optional / deferred unless needed)* | **`1.2.0`** | Stable (`2025-11-19`) | Compatible with `compileSdk 36` & AGP `8.13.0` *(not needed in M1 if `M1-OD-13` selects inline disclosure banner)* | https://developer.android.com/jetpack/androidx/releases/datastore |
+| **`junit:junit`** (unit test) | **`4.13.2`** | Stable | Standard JVM JUnit 4 | https://junit.org/junit4/ |
+
+> **Preview releases:** **None selected.** Every dependency above is a **stable** release.
 
 ---
 
-## 2. Core Runtime Libraries Matrix
+## 2. Why Specific Upgrades/Alternatives Were Rejected for M1
 
-> **Sync-time check caveat:** No Gradle sync has been run in this docs-only PR. Any library whose newest patch release occasionally bumps `minCompileSdk` to 37 (noted below) **must be verified during the first M1 Gradle sync**; if an AAR metadata check fails against `compileSdk 36`, pin to the highest patch supporting `compileSdk 36` and record it in the M1 implementation PR.
-
-| Library / Artifact | Proposed Version | License | Needed in M1? | Purpose / Why Selected | Alternatives Considered |
-|---|---|---|---|---|---|
-| **`androidx.compose:compose-bom`** | **`2026.01.00`** *(check `2026.04.01` as optional alt — see `M1-OD-08`)* | Apache 2.0 | Yes | Manages compatible `ui`, `foundation`, `material3`, `ui-tooling-preview`, `ui-test-junit4` versions (Compose 1.10.x / Material 3 1.4 stability baseline compatible with `compileSdk 36` & AGP 8.13.2) | `2026.04.01` (Compose 1.11, changes default test dispatcher to `StandardTestDispatcher`); `2026.08.00`/`2026.11.01` (require `compileSdk 37` + AGP 9.x) |
-| **`androidx.core:core` / `core-ktx`** | **`1.18.0`** *(verify `minCompileSdk <= 36` at sync)* | Apache 2.0 | Yes | `NotificationCompat`, `ContextCompat`, `PermissionChecker`, `ServiceCompat` compatibility helpers | Note: AndroidX merges KTX into base `core` from 1.19.0+; pin cleanly to 1.18.0 or compatible 36-target patch |
-| **`androidx.activity:activity-compose`** | **`1.13.1`** *(verify `minCompileSdk <= 36` at sync)* | Apache 2.0 | Yes | `ComponentActivity`, `setContent`, `rememberLauncherForActivityResult` for runtime permissions | Legacy XML `AppCompatActivity` |
-| **`androidx.lifecycle:lifecycle-runtime-compose` / `lifecycle-viewmodel-compose` / `lifecycle-service`** | **`2.11.1`** *(verify `minCompileSdk <= 36` at sync)* | Apache 2.0 | Yes | `collectAsStateWithLifecycle`, ViewModel scoping, lifecycle-aware `ReadingSessionService` support | Manual coroutine scope only in Service |
-| **`androidx.navigation:navigation-compose`** | **`2.10.2`** *(verify `minCompileSdk <= 36` at sync)* | Apache 2.0 | Optional / Minimal | Lightweight navigation between Home/Session, Permissions Rationale, and placeholder Notebook/Settings screens | Simple Compose state enum (even lighter if only 2–3 M1 screens!) |
-| **`androidx.room:room-runtime` / `room-ktx` / `room-compiler` (KSP) / `room-testing`** | **`2.8.4`** | Apache 2.0 | Yes | Mature Android SQLite persistence with coroutines/Flow, KSP codegen, `exportSchema = true`, and `MigrationTestHelper` | **Room `3.0.3`** (`androidx.room3`, KMP-first rewrite dropping blocking calls/legacy `SupportSQLiteDatabase`). Flagged as **`M1-OD-01`**. |
-| **`org.jetbrains.kotlinx:kotlinx-coroutines-android` / `kotlinx-coroutines-core`** | **`1.11.0`** | Apache 2.0 | Yes | Structured concurrency, `StateFlow`/`SharedFlow`, non-blocking dispatcher isolation | RxJava (rejected — unnecessary complexity) |
-| **`org.jetbrains.kotlinx:kotlinx-serialization-json`** | **`1.13.0`** *(with Kotlin Serialization plugin `2.3.0`)* | Apache 2.0 | Yes (schema JSON / future DTOs) | Zero-reflection JSON serialization for structured dictionary meaning payloads in Room and future M3 dictionary DTOs | Moshi, Gson (reflection/maintenance overhead) |
-| **`androidx.datastore:datastore-preferences`** | **`1.3.0`** | Apache 2.0 | Deferred / Optional (add in M1 only if persisting pre-session disclosure flag) | Lightweight typed key-value storage for settings/disclosure flags — **never** used for vocabulary records | `SharedPreferences` (legacy, sync-disk ANR risk) |
-
-### Deferred Runtime Dependencies (Do **NOT** Add in M1 Implementation)
-
-| Library / Concern | Planned Milestone | Proposed Direction / Candidate | Why Deferred from M1 |
-|---|---|---|---|
-| **HTTP Client (`OkHttp`)** | **M3** | `com.squareup.okhttp3:okhttp` — **`4.12.1`** (conservative) vs. **`5.5.1`** (latest stable); see **`M1-OD-04`** | M1 contains **no** live dictionary networking. Defining `DictionaryProvider` interface in M1 avoids shipping unused network client code prematurely. |
-| **Speech Engine (`sherpa-onnx` / `Vosk`) & Silero VAD** | **M2** | Benchmark both on physical hardware (ADR-003) | Unselected until M2 benchmark completes. Adding native `.so` binaries in M1 bloats build & violates milestone scope. |
-| **Dependency Injection (Manual DI vs. Hilt)** | **M1** | **Manual Constructor DI (`AppContainer`)** — zero extra Gradle plugin or KSP/Hilt processor; see **`M1-OD-05`** | Simplest, fastest-building, most transparent lifecycle wiring for a single-module MVP. |
-| **MockWebServer** | **M3** | Matches chosen `OkHttp` version | Only needed when HTTP adapter is implemented in M3. |
+| Rejected / Deferred Option | Reason |
+|---|---|
+| **AGP `8.13.2` with Kotlin `2.3.0`** | Kotlin's official KGP compatibility table documents Kotlin `2.3.0` as supported through **AGP `8.13.0`**. Pairing `8.13.0` stays inside the documented matrix. *(Alternative: Kotlin `2.3.20` expands support to AGP `9.0.0`, tracked as an option under **`M1-OD-03`**.)* |
+| **AGP `9.x` + `compileSdk 37` + Lifecycle `2.11.1` + Compose BOM `2026.08+`** | Introduces breaking `org.jetbrains.kotlin.android` deprecation and platform bump churn. Revisit coherently post-MVP. |
+| **`kotlinx-serialization-json:1.13.0`** | Built on Kotlin `2.4.10`, incompatible with Kotlin `2.3.0`. Replaced with **`1.10.0`** (Kotlin `2.3.0`). |
+| **`androidx.core:core:1.18.0`** | Bumped `compileSdk` requirement to API **`36.1`**, incompatible with `compileSdk 36`. Replaced with **`1.17.0`** (API `36`). |
+| **Room `3.0.3` (`androidx.room3`)** | Major KMP-first rewrite dropping blocking calls and legacy `SupportSQLiteDatabase`. **`2.8.5`** is the latest stable Android `2.8.x` patch (**`M1-OD-01`**). |
+| **Hilt / Koin (`ADR-012`)** | Unnecessary codegen/plugin complexity for a single-module MVP; **Manual Constructor DI (`AppContainer`)** proposed (**`M1-OD-05`**). |
+| **KAPT** | Legacy and slower than KSP; Room `2.8.5` uses KSP `2.3.6`. |
 
 ---
 
-## 3. Testing Dependencies (Proposed for M1)
+## 3. Deferred Runtime Dependencies (Do **NOT** Add in M1)
 
-| Library / Artifact | Role | Exact Version Rule |
+| Concern | Target Milestone | Proposed Direction / Note |
 |---|---|---|
-| `junit:junit` | JVM unit tests (state machine, invariants, fake repositories) | `4.13.2` (standard stable JUnit 4) |
-| `org.jetbrains.kotlinx:kotlinx-coroutines-test` | `runTest`, `StandardTestDispatcher`, virtual time for non-blocking Pause/Stop tests | **`1.11.0`** (matches runtime coroutines) |
-| `androidx.room:room-testing` | In-memory & migration tests (`MigrationTestHelper`) | **`2.8.4`** (matches Room runtime) |
-| `androidx.test.ext:junit` & `androidx.test:runner` | Android instrumented test runner | Pin latest stable compatible with `compileSdk 36` at M1 Gradle sync |
-| `androidx.compose.ui:ui-test-junit4` & `ui-test-manifest` | Compose permission/disclosure UI tests | Managed by `compose-bom:2026.01.00` |
-| `app.cash.turbine:turbine` *(optional)* | Ergonomic `Flow` / `StateFlow` emission assertions | Optional; evaluate if standard coroutines test helpers suffice (avoid extra deps if unneeded) |
+| **HTTP Client (`OkHttp`) + `MockWebServer`** | **M3** | `OkHttp` (`4.12.1` conservative vs `5.5.1` latest stable — verify Kotlin compatibility in M3 planning; **`M1-OD-04`**). M1 has **no** live dictionary networking. |
+| **Speech Engine (`sherpa-onnx` / `Vosk`) & Silero VAD** | **M2** | Unselected until M2 physical-device benchmark (`ADR-003`). |
+| **Compose UI Test Runner / AndroidX Test Runner** | **M1 implementation PR** | `androidx.compose.ui:ui-test-junit4` & `ui-test-manifest` managed by `compose-bom:2026.01.00`; pin latest stable `androidx.test.ext:junit` & `androidx.test:runner` compatible with `compileSdk 36` at sync. |
+| **`app.cash.turbine:turbine`** | Optional | Add only if standard `kotlinx-coroutines-test` helpers prove insufficient. |
 
 ---
 
-## 4. `android:allowBackup` & Data Extraction Policy (Proposed)
+## 4. `android:allowBackup` Policy (`M1-OD-06` — Proposed)
 
-- **Proposed setting:** `android:allowBackup="false"` (plus explicit `<data-extraction-rules>` / `<full-backup-content>` exclusions when targeting API 31+ cloud backup and device-to-device transfer).
-- **Rationale:** WordWhisper's privacy posture ([`SECURITY_AND_PRIVACY.md`](../SECURITY_AND_PRIVACY.md)) minimizes unexpected off-device data movement. Reading history and saved words should not silently sync to a user's cloud backup account without explicit opt-in/export features (post-MVP).
-- **Trade-off:** If the user replaces their phone or uninstalls the app, saved vocabulary is not automatically restored until a future local export/import feature is built.
-- **Open approval item:** **`M1-OD-06`** (Product Owner + ChatGPT confirmation).
-
----
-
-## 5. Compatibility Risk & Verification Checklist (First M1 Gradle Sync)
-
-1. Verify `androidx.core:core`, `activity-compose`, `lifecycle-*`, and `navigation-compose` resolved AARs satisfy `minCompileSdk <= 36`. If any patch demands API 37, step back one minor/patch version compatible with API 36 rather than silently bumping `compileSdk` or AGP.
-2. Verify KSP `2.3.0` + Room `2.8.4` schema export (`schemas/*.json`) compiles cleanly with Kotlin `2.3.0` and AGP `8.13.2`.
-3. Verify `kotlinx-serialization-json:1.13.0` compiles cleanly with Kotlin `2.3.0` serialization plugin.
-4. Verify zero transitive analytics, ad, Play Services, or paid dependencies appear in `:app:dependencies`.
-5. Confirm R8/minification smoke check rules for Room + `kotlinx.serialization` before leaving M1 or in M5/M6 release checks.
+- **Proposed setting:** `android:allowBackup="false"` (plus explicit API 31+ `<data-extraction-rules>` / `<full-backup-content>` exclusions).
+- **Rationale:** Matches WordWhisper's privacy posture ([`SECURITY_AND_PRIVACY.md`](../SECURITY_AND_PRIVACY.md)) — prevents silent cloud backup of reading history/saved vocabulary without user opt-in.
+- **Trade-off:** No automatic device-restore until a future explicit export/import feature exists.
 
 ---
 
-## 6. Research Sources & Verification Dates
+## 5. Final Sync-Time Verification Checklist (First M1 Gradle Sync — Not Deferred Mismatches)
 
-All version notes above were checked via official documentation and release indexes on **`2026-12-27`**:
-
-- Android Gradle Plugin 8.13 / 8.12 / 9.0 release notes — `developer.android.com/build/releases/past-releases/agp-8-13-0-release-notes` & `developer.android.com/build/releases/agp-preview`
-- Android 16 (API 36) behavior changes & FGS rules — `developer.android.com/about/versions/16/behavior-changes-16` & `developer.android.com/develop/background-work/services/fgs/service-types`
-- Jetpack Compose BOM & release notes (`2025.12.00`, `2026.01.00`, `2026.04.01`, `2026.08.00`, `2026.11.01`) — `developer.android.com/develop/ui/compose/bom`
-- AndroidX Room (`2.8.4` vs `3.0.3`), Core (`1.18.0`), Lifecycle (`2.11.1`), Activity (`1.13.1`), Navigation Compose (`2.10.2`), DataStore (`1.3.0`) — `developer.android.com/jetpack/androidx/releases/*`
-- Kotlin `2.3.0` & KSP `2.3.0` compatibility — `kotlinlang.org` & `developer.android.com/build/migrate-to-ksp`
-- `kotlinx-coroutines` (`1.11.0`), `kotlinx-serialization-json` (`1.13.0`), `OkHttp` (`4.12.1` / `5.5.1`) — Maven Central / release indexes
-- `sherpa-onnx` & `Vosk` Android `minSdk` compatibility notes (API 24+ practical baseline) — upstream GitHub docs/issues
+All **known** compile-SDK and Kotlin compatibility mismatches have been resolved in Section 1. The first Gradle sync inside the approved M1 implementation PR will still perform a final sanity check to confirm:
+1. All resolved AAR metadata passes `minCompileSdk <= 36` under AGP `8.13.0` (including transitive deps of `activity-compose:1.12.2`, `lifecycle-*:2.10.0`, `navigation-compose:2.9.7`, and `room-*:2.8.5`).
+2. `KSP 2.3.6` + `Room 2.8.5` + `Kotlin 2.3.0` generates DAOs and exports `schemas/.../1.json` cleanly.
+3. `kotlinx-serialization-json:1.10.0` compiles cleanly with Kotlin Serialization plugin `2.3.0`.
+4. Zero transitive analytics, ad, Play Services, or paid dependencies appear in `:app:dependencies`.
+5. R8/minification smoke check rules for Room + `kotlinx.serialization` verified before release milestones.

@@ -23,19 +23,21 @@
 
 | ID | Scenario | Expected Result | Tier |
 |---|---|---|---|
-| **UT-01** | Every valid transition (`T1`–`T12` in [`M1_DOMAIN_AND_SESSION_DESIGN.md`](M1_DOMAIN_AND_SESSION_DESIGN.md)) | Exact target state & side effects emitted | T1 |
-| **UT-02** | Reject every invalid transition (`IDLE`+Pause/Resume/Stop, `STARTING`+Start, `LISTENING`+Start/Resume, `PAUSED`+Pause, `ERROR`+Start/Resume/Pause) | Deterministic no-op or typed rejection; zero duplicate FGS launches; no crash | T1 |
-| **UT-03** | `PAUSED` + `Resume(isAppVisible = false)` | Rejected with `ForegroundRequired`; zero FGS start attempts | T1 |
-| **UT-04** | `PAUSED` + `Resume(hasRecordAudio = false)` | Rejected with `MicPermissionDenied`; zero FGS start attempts | T1 |
-| **UT-05** | Pause immediately releases capture & clears buffers | `stopAndClearBuffers()` invoked before `PAUSED` emitted; FGS stop issued; session persisted as `PAUSED` | T1 |
-| **UT-06** | **Stop & Pause responsiveness during hanging dictionary lookup** | Inject fake `DictionaryProvider` suspended on `CompletableDeferred` (never completes). Invoke `Pause` / `Stop`. Assert state reaches `PAUSED` / `STOPPED` and stub capture releases **immediately** (virtual time < 50 ms, zero deadlock) | T1 |
-| **UT-07** | Network failure inside fake `DictionaryProvider` (`IOException`, timeout, 404, 429, malformed) | Never alters `SessionState`, never throws into `ReadingSessionService`, never blocks audio teardown | T1 |
+| **UT-01** | Every valid transition (`T1`–`T13` in [`M1_DOMAIN_AND_SESSION_DESIGN.md`](M1_DOMAIN_AND_SESSION_DESIGN.md)) | Exact target state, `pendingStopReason`, & side effects emitted | T1 |
+| **UT-02** | Reject every invalid transition (`IDLE`+Pause/Resume/Stop, `STARTING`+Start/Resume/Pause, `LISTENING`+Start/Resume, `PAUSED`+Pause, `ERROR`+Start/Resume/Pause) | Deterministic no-op or typed rejection; zero duplicate FGS launches; no crash | T1 |
+| **UT-03** | `PAUSED` + `RequestResume(isAppVisible = false)` | Rejected with `ForegroundRequired`; zero `serviceController.startSession` calls | T1 |
+| **UT-04** | `PAUSED` + `RequestResume(hasRecordAudio = false)` | Rejected with `MicPermissionDenied`; zero `serviceController.startSession` calls | T1 |
+| **UT-05** | Explicit Pause acknowledgement sequence | `RequestPause` moves state to `STOPPING(pending=PAUSE)` (**NOT** `PAUSED` yet!) and invokes `serviceController.requestPause(...)`. Only after `ServiceLifecycleEvent.Paused(sId, aId)` arrives does state publish and persist **`PAUSED`**. | T1 |
+| **UT-06** | **Deterministic non-blocking Pause/Stop during suspended lookup** | Inject fake `DictionaryProvider` suspended on a never-completing `CompletableDeferred`. Trigger `RequestPause` / `RequestStop` and deliver stub `ServiceLifecycleEvent.Paused` / `Stopped`. Assert state reaches `PAUSED` / `STOPPED`, stub `stopAndClearBuffers()` was called, and the `lookupScope` job is cancelled **while `deferred.isCompleted == false`** (no wall-clock timing assumption). | T1 |
+| **UT-07** | Network failure inside fake `DictionaryProvider` (`IOException`, timeout, 404, 429, malformed) | Never alters `SessionState`, never throws into `ReadingSessionService`, never blocks teardown | T1 |
 | **UT-08** | Double-tap `Start` and double-tap `Stop` (idempotency) | Only one session/FGS start; second `Stop` is a clean no-op | T1 |
-| **UT-09** | Racing `Pause` + `Stop` issued concurrently | Serialized by `Mutex`; consistent terminal state (`STOPPED`), zero orphaned FGS | T1 |
-| **UT-10** | Cold-launch `reconcileOrphanedSessions()` with DB rows in `STARTING`, `LISTENING`, `PAUSED`, `STOPPED` | Only `STARTING` & `LISTENING` move to `ERROR(ServiceInterrupted)`; `PAUSED` & `STOPPED` untouched; **zero auto-resume** | T1 |
-| **UT-11** | Duplicate `RecognitionEvent` handling (stub event contract test) | Contract accepts identical normalized word only once per simulated cooldown window *(production filter tuned in M3)* | T1 |
+| **UT-09** | Racing `Pause` + `Stop` issued concurrently (and `RequestStop` during `STOPPING(PAUSE)`) | Serialized without holding `stateMutex` across callbacks; `pendingStopReason` upgrades to `STOP` and lands cleanly in `STOPPED` | T1 |
+| **UT-10** | Cold-launch `reconcileOrphanedSessions()` with DB rows in `STARTING`, `LISTENING`, `STOPPING`, `PAUSED`, `STOPPED` | Only `STARTING`, `LISTENING`, and `STOPPING` move to `ERROR(ServiceInterrupted)`; `PAUSED` & `STOPPED` untouched; **zero auto-resume** | T1 |
+| **UT-11** | M1 stub `RecognitionEvent` stream handling *(production duplicate filtering & cooldown policy deferred to **M3**)* | Multiple stub `RecognitionEvent`s delivered via fake `RecognitionPipeline` are consumed sequentially by `SessionCoordinator` without mutating `SessionState` or crashing. **Note:** Cooldown-based duplicate suppression policy is implemented and tested in **M3**. | T1 |
 | **UT-12** | Nullable `confidence: Float?` preservation | `null` confidence stays `null` through coordinator → `SessionWord` mapping (never coerced to `0.0`) | T1 |
-| **UT-13** | DB write failure during `Pause` / `Stop` | Error surfaced as `PersistenceFailure`; microphone/FGS teardown **still completes** | T1 |
+| **UT-13** | DB write failure during `Pause` / `Stop` | Error surfaced as `PersistenceFailure`; service/capture teardown **still completes** | T1 |
+| **UT-14** | **FGS start failure at both call sites** | (a) `SessionServiceController.startSession` returns `Failed(ForegroundStartRejected)` (caller-site `startForegroundService` exception); (b) `ServiceLifecycleEvent.StartFailed(sId, aId, err)` (service-site `startForeground` exception). Both clear `activeAttemptId`, reach `ERROR`, and leave zero dangling `STARTING` rows. | T1 |
+| **UT-15** | **Stale / late `Service.Started(sId, oldAttemptId)` race** | Trigger `RequestStop` while in `STARTING(aId1)` (or supersede `aId1` with `aId2`), then deliver late `Started(sId, aId1)`. Assert coordinator does **not** transition to `LISTENING` and immediately calls `serviceController.requestStop(sId, aId1)`. Also verify stale `Paused`/`Stopped` for old `attemptId` are ignored harmlessly. | T1 |
 
 ### B. Room Database, Transactions & Deletion Invariants (`T2 — Emulator`, plus fake-repo logic in `T1`)
 
@@ -59,8 +61,8 @@
 | **FG-02** | Mid-session `RECORD_AUDIO` revocation | No crash; service tears down; state transitions to `ERROR(MicPermissionRevoked)` on return | T3 (and T2 where scriptable) |
 | **FG-03** | `POST_NOTIFICATIONS` **granted** (API 33+) | `reading_session_ongoing` visible in drawer with Pause & Stop; separate from `word_lookup_results` channel | T2 + T3 |
 | **FG-04** | `POST_NOTIFICATIONS` **denied** (API 33+) | Pre-session disclosure shown; `startForeground()` still succeeds without crash; no drawer notification promised; service visible & stoppable in system **FGS Task Manager**; screen-off result notifications **not** claimed | T3 (smoke in T2) |
-| **FG-05** | Foreground-service startup failure (`SecurityException` / `ForegroundServiceStartNotAllowedException`) | Simulated via unit/service test; transitions cleanly to `ERROR(ForegroundStartRejected)`; no silent background retry | T1 + T2 |
-| **FG-06** | Pause from ongoing notification action | Stops stub capture, stops FGS, removes ongoing notification, persists `PAUSED`; reopening app shows `PAUSED` requiring visible Resume tap | T2 + T3 |
+| **FG-05** | Foreground-service startup failure (`SecurityException` / `ForegroundServiceStartNotAllowedException`) at both caller site and service site | Simulated via `UT-14` & service/instrumented test; transitions cleanly to `ERROR(ForegroundStartRejected)` with zero dangling `STARTING` rows or silent retries | T1 + T2 |
+| **FG-06** | Pause from ongoing notification action | Service calls own `stopAndClearBuffers()`, `stopForeground(REMOVE)`, `stopSelf()`, emits `Paused(sId, aId)` via non-blocking channel; coordinator transitions `STOPPING(PAUSE) → PAUSED` and persists `PAUSED`; reopening app shows `PAUSED` requiring visible Resume tap | T2 + T3 |
 | **FG-07** | Rapid Pause → Resume race test | Clean shutdown of previous service instance before new FGS starts `LISTENING`; no leaked notification or crash | T2 + T3 |
 | **FG-08** | Process kill (via `adb shell am kill` or Task Manager Stop) | Service does **not** silently restart (`START_NOT_STICKY`); next launch reconciles session to `ERROR(ServiceInterrupted)` | T2 + T3 |
 | **FG-09** | Merged-manifest & dependency hygiene audit (`PAC-01`, `PAC-09`, `AC-13`) | Zero prohibited permissions (`RECEIVE_BOOT_COMPLETED`, `USE_FULL_SCREEN_INTENT`, `WAKE_LOCK`, location, contacts, camera, storage, `AD_ID`); `usesCleartextTraffic="false"`; zero TTS/analytics/cloud-STT SDKs | T1 (Gradle/manifest check) |

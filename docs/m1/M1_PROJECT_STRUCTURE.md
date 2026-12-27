@@ -2,7 +2,7 @@
 
 **Status:** Proposed (M1.2 planning specification; **no source files created**)  
 **Architecture Baseline:** Aligned with [`docs/SYSTEM_ARCHITECTURE.md`](../SYSTEM_ARCHITECTURE.md) (v1.2).  
-**Module Strategy:** **Single Gradle module (`:app`)** — package boundaries are mandatory; multi-module splitting is explicitly deferred until justified by scale or build-time pain.
+**Module Strategy:** **Single Gradle module (`:app`)** — package boundaries are mandatory; multi-module splitting is deferred until justified.
 
 ---
 
@@ -16,12 +16,12 @@ app/src/main/java/com/wordwhisper/app/
 ├── di/
 │   └── AppContainer.kt               // Manual constructor DI composition root (ADR-012)
 ├── core/
-│   ├── model/                        // Pure Kotlin domain models & typed results (no Android imports)
+│   ├── model/                        // Pure Kotlin domain models & typed events (no Android imports)
 │   │   ├── ReadingSession.kt
 │   │   ├── SessionState.kt
-│   │   ├── SessionEvent.kt
 │   │   ├── SessionError.kt
 │   │   ├── RecognitionEvent.kt
+│   │   ├── ServiceLifecycleEvent.kt  // Typed events emitted by ReadingSessionService
 │   │   ├── DictionaryModels.kt
 │   │   ├── SavedWord.kt
 │   │   ├── SessionWordRecord.kt
@@ -31,13 +31,14 @@ app/src/main/java/com/wordwhisper/app/
 │   │   ├── entity/
 │   │   ├── dao/
 │   │   └── converter/
-│   ├── network/                      // Placeholder boundary only in M1 (no HTTP client yet; M3)
-│   └── preferences/                  // Optional DataStore wrapper (e.g., disclosure acknowledgement)
-├── domain/                           // Pure Kotlin use cases & state machine (JVM-testable)
+│   ├── network/                      // Placeholder boundary only in M1 (no HTTP client; M3)
+│   └── preferences/                  // Optional DataStore wrapper (deferred unless needed)
+├── domain/                           // Pure Kotlin use cases, contracts & state machine (JVM-testable)
 │   ├── session/
 │   │   ├── SessionStateMachine.kt
-│   │   └── SessionCoordinator.kt     // Event consumer, async lookup, persistence, dispatch
-│   └── repository/                   // Repository & provider interfaces (pure Kotlin)
+│   │   ├── SessionServiceController.kt // Abstraction for sending Start/Pause/Stop commands to FGS
+│   │   └── SessionCoordinator.kt       // Event consumer, async lookup, persistence, dispatch
+│   └── repository/                     // Pure Kotlin repository & provider interfaces
 │       ├── DictionaryProvider.kt
 │       ├── DictionaryCacheRepository.kt
 │       ├── SavedVocabularyRepository.kt
@@ -46,17 +47,18 @@ app/src/main/java/com/wordwhisper/app/
 │   ├── RoomDictionaryCacheRepository.kt
 │   ├── RoomSavedVocabularyRepository.kt
 │   └── RoomSessionHistoryRepository.kt
-├── audio/                            // Interfaces only in M1 (Android AudioRecord impl in M2)
+├── audio/                            // Interface only in M1 (Android AudioRecord impl in M2)
 │   └── AudioInputSource.kt
 ├── recognition/                      // Interfaces/no-op stub only in M1 (no VAD/STT/network!)
 │   ├── VoiceActivityDetector.kt
 │   ├── SpeechRecognizer.kt
 │   └── RecognitionPipeline.kt        // Emits Flow<RecognitionEvent> — NEVER calls network/DB
 ├── service/                          // Microphone FGS lifecycle & ongoing notice ONLY
-│   ├── ReadingSessionService.kt      // Stub FGS in M1 (no STT/audio capture yet)
+│   ├── ReadingSessionService.kt      // Owns its own startForeground / stopForeground / stopSelf
+│   ├── AndroidSessionServiceController.kt // Implements SessionServiceController via Intents
 │   ├── NotificationChannels.kt       // Channel IDs & registration helper
 │   ├── OngoingSessionNotification.kt // Ongoing mic notice (Pause & Stop actions only)
-│   └── ServiceActionContract.kt      // Explicit internal action constants (no exported triggers)
+│   └── ServiceActionContract.kt      // Explicit internal action/extra constants
 ├── presentation/                     // Pure UI/presentation routing contract
 │   └── ResultPresenter.kt            // Interface only in M1 (overlay/result notif in M4)
 └── feature/
@@ -65,7 +67,7 @@ app/src/main/java/com/wordwhisper/app/
     └── settings/                     // Minimal placeholder route (disclosures / prefs)
 ```
 
-> **Note:** Listing `.kt` filenames above describes the **proposed future M1 implementation structure only**. Zero `.kt` files exist in this planning PR.
+> **Note:** Listing `.kt` filenames describes the **proposed future M1 structure only**. Zero `.kt` files exist in this planning PR.
 
 ---
 
@@ -73,60 +75,101 @@ app/src/main/java/com/wordwhisper/app/
 
 | Component | Owns / Allowed | Explicitly Forbidden |
 |---|---|---|
-| **`ReadingSessionService`** (`service`) | Calling `startForeground()` promptly; holding active stub capture lifecycle (real `AudioRecord` in M2); reacting to Pause/Stop/interruption signals; cleaning up capture/buffers; removing ongoing notification on Pause/Stop. | **NO** dictionary networking/HTTP. **NO** Room writes directly (reports lifecycle events to coordinator). **NO** floating card/overlay UI. **NO** word-result notifications. **NO** `BOOT_COMPLETED` start. |
+| **`ReadingSessionService`** (`service`) | **Exclusively owns** its own `ServiceCompat.startForeground()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelf()`, capture/buffer cleanup (`recognitionPipeline.stopAndClearBuffers()`), and ongoing notification (Pause & Stop actions). Reports typed `ServiceLifecycleEvent`s via an application-scoped non-blocking sink. | **NO** dictionary networking/HTTP. **NO** Room/DAO/repository writes. **NO** floating card/overlay UI. **NO** word-result notifications. **NO** `BOOT_COMPLETED` start. |
+| **`AndroidSessionServiceController`** (`service`) | Thin command adapter implementing `SessionServiceController`. Wraps `ContextCompat.startForegroundService(...)` in `try/catch` (catching caller-site `SecurityException` / `ForegroundServiceStartNotAllowedException`) and sends internal `ACTION_PAUSE` / `ACTION_STOP` intents. | Must **never** call `stopForeground()` or `stopSelf()` itself, never persist DB state, and never hold a direct reference to a `Service` instance. |
 | **`RecognitionPipeline`** (`recognition`) | Local-only audio-to-event contract (no-op stub in M1; VAD/STT/validation/confidence/dedup in M2–M3). Emits typed `RecognitionEvent`s. | **NO** network calls. **NO** database writes. **NO** dictionary-based autocorrection. **NO** UI references. **NO** speaker-ID claims. |
-| **`SessionCoordinator`** (`domain/session`) | Single source of truth (`StateFlow<SessionUiSnapshot>`); drives `SessionStateMachine`; consumes `RecognitionEvent`s; launches async cache-first dictionary lookups on its **own decoupled coroutine scope**; coordinates persistence via the three repositories; dispatches results to `ResultPresenter`. | Must **never** block Pause/Stop or `ReadingSessionService` teardown on a pending dictionary lookup job. Must **never** silently resume microphone capture. |
+| **`SessionCoordinator`** (`domain/session`) | Single source of truth (`StateFlow<SessionSnapshot>`); drives `SessionStateMachine`; issues typed commands via `SessionServiceController`; consumes `ServiceLifecycleEvent`s via a non-blocking buffered `Channel` and `RecognitionEvent`s from pipeline; runs async lookups on decoupled `lookupScope`; persists via the 3 repositories; dispatches results to `ResultPresenter`. | Must **never** call `stopForeground()` or `stopSelf()` directly. Must **never** hold its state `Mutex` while issuing service commands or awaiting callbacks. Must **never** block Pause/Stop on a pending lookup job. |
 | **`DictionaryCacheRepository`** (`data`) | Reusable definition cache CRUD + `clearCache()`. | Must **never** delete saved vocabulary or session history. |
 | **`SavedVocabularyRepository`** (`data`) | Explicitly user-saved word CRUD + offline search. | Must **never** delete session history or corrupt cached entries. |
 | **`SessionHistoryRepository`** (`data`) | `ReadingSession` lifecycle persistence + `SessionWord` event log + session deletion. | Must **never** own reusable dictionary definitions or delete saved vocabulary. |
-| **Compose UI (`feature/*`)** | Renders `StateFlow` snapshots, handles permission rationale dialogs, triggers explicit Start/Pause/Resume/Stop intents from visible `Activity`. | Never owns `AudioRecord`, STT engine, or `Service` lifecycle directly. |
-| **`ResultPresenter`** (`presentation`) | In M1: no-op/in-app state sink. (In M4: routes screen-on overlay vs. screen-off notification vs. local-save-only under `POST_NOTIFICATIONS` denial.) | Never wakes display; never uses TTS; never runs inside `ReadingSessionService` as coupled UI logic. |
+| **Compose UI (`feature/*`)** | Renders `StateFlow<SessionSnapshot>`, handles permission rationale & pre-session disclosure, dispatches user Start/Pause/Resume/Stop intents from visible `Activity`. | Never owns `AudioRecord`, STT engine, or `Service` lifecycle directly. |
+| **`ResultPresenter`** (`presentation`) | In M1: no-op/in-app state sink. (In M4: screen-on overlay vs. screen-off notification vs. local-save-only under `POST_NOTIFICATIONS` denial.) | Never wakes display; never uses TTS; never runs coupled inside `ReadingSessionService`. |
 
 ---
 
-## 3. Component Communication & Decoupling Diagram
+## 3. Component Communication & Lifecycle Ownership Diagram
 
 ```text
   [Compose UI (Visible Activity)]
         |  user intents: Start / Pause / Resume / Stop
         v
-  [SessionCoordinator] <------------------------------ [ReadingSessionService]
-    |   ^    |   |                                       (mic FGS — stub in M1)
-    |   |    |   +---(start/stop commands)------------->  - startForeground()
-    |   |    |                                            - ongoing Pause/Stop notice
-    |   |    +---(async, SEPARATE lookupScope)---+        - capture/buffer cleanup
-    |   |                                        |        - NO HTTP / NO Result UI
-    |   | (Flow<RecognitionEvent>)               v
-    |   +---- [RecognitionPipeline]     [DictionaryProvider]
-    |           (stub in M1;             (interface only in M1;
-    |            local-only, no HTTP)     HTTP adapter in M3)
-    |
-    +---> [DictionaryCacheRepository]   (reusable definitions)
-    +---> [SavedVocabularyRepository]   (user bookmarks + snapshot)
-    +---> [SessionHistoryRepository]    (sessions + word events)
-    +---> [ResultPresenter]             (in-app state in M1; overlay/notif in M4)
+  [SessionCoordinator]   (owns stateMutex, lifecycleScope, separate lookupScope)
+    |   ^    |   |  |
+    |   |    |   |  +---> [DictionaryCacheRepository]  (reusable definitions)
+    |   |    |   |  +---> [SavedVocabularyRepository]  (user bookmarks + snapshot)
+    |   |    |   |  +---> [SessionHistoryRepository]   (sessions + word events)
+    |   |    |   +------> [ResultPresenter]            (in-app M1; overlay/notif M4)
+    |   |    |
+    |   |    +--(async lookupScope)--> [DictionaryProvider] (interface M1; HTTP M3)
+    |   |
+    |   +--(buffered Channel<ServiceLifecycleEvent>, non-blocking trySend)--+
+    |                                                                       |
+    +--(typed commands: startSession / requestPause / requestStop)          |
+        |                                                                   |
+        v                                                                   |
+  [SessionServiceController] --(Intent + try/catch)--> [ReadingSessionService]
+                                                        (ONLY owner of:
+                                                         - startForeground()
+                                                         - stopForeground()
+                                                         - stopSelf()
+                                                         - capture/buffer cleanup
+                                                         - ongoing Pause/Stop notice)
+                                                              |
+                                                              v
+                                                     [RecognitionPipeline]
+                                                      (stub M1; local-only M2–M3)
 ```
 
-### Non-Blocking Pause / Stop Rule (Key Architectural Invariant)
+### Notification-Originating Pause / Stop Event Delivery
 
-1. `SessionCoordinator` maintains **two distinct coroutine scopes/supervisors**:
-   - `lifecycleScope`: handles serialized state transitions (`Mutex`/single-threaded dispatcher) and service start/pause/stop commands.
-   - `lookupScope`: handles asynchronous dictionary lookup jobs (stubbed in M1, live HTTPS in M3).
-2. On **Pause** or **Stop**, `lifecycleScope` **immediately**:
-   - invokes service/capture teardown (`AudioRecord` stop/release + buffer clear in M2; stub teardown in M1),
-   - calls `stopForeground(STOP_FOREGROUND_REMOVE)` + `stopSelf()`, and
-   - persists `PAUSED` or `STOPPED`.
-3. In-flight jobs in `lookupScope` are cancelled (`lookupScope.coroutineContext.cancelChildren()`) or left to complete harmlessly — they are **never `join()`ed on the Pause/Stop path**. A hung DNS/HTTP call therefore adds **0 ms** of blocking delay to microphone release!
+When the user taps **Pause** or **Stop** inside the ongoing notification:
+1. The `PendingIntent` (`FLAG_IMMUTABLE`) targets `ReadingSessionService` directly with `ACTION_PAUSE` or `ACTION_STOP` (carrying `sessionId` and `attemptId`).
+2. `ReadingSessionService` immediately performs its **own** teardown: `recognitionPipeline.stopAndClearBuffers()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, and `stopSelf()`.
+3. Even as the service is stopping (or inside `onDestroy()` safety-net cleanup), it pushes a typed `ServiceLifecycleEvent` (`ServicePaused(sessionId, attemptId)` or `ServiceStopped(sessionId, attemptId)`) via **`eventSink.trySend(...)`** onto the **`AppContainer`-owned** buffered `Channel<ServiceLifecycleEvent>` — which outlives the `Service` instance!
+4. `SessionCoordinator`'s application-scoped collector consumes that event, updates `SessionStateMachine` to `PAUSED` or `STOPPED`, cancels/detaches `lookupScope` (never awaiting it), and persists the state to Room.
+5. **No Room/DB work or HTTP calls ever occur inside `ReadingSessionService`.**
 
 ---
 
-## 4. Representative Interface Contracts (Logical Design — Not Source Code)
+## 4. Non-Blocking & Deadlock-Free Execution Rules
+
+1. **Two decoupled coroutine scopes** in `SessionCoordinator`:
+   - `lifecycleScope`: serializes state transitions via `stateMutex` and processes `ServiceLifecycleEvent`s.
+   - `lookupScope`: runs asynchronous dictionary lookup jobs (stubbed in M1, live HTTPS in M3).
+2. **Never hold `stateMutex` across external calls or waits:**
+   - Acquire `stateMutex` **only** to validate precondition, compute next state, capture `(sessionId, attemptId)`, and emit `SessionSnapshot`.
+   - **Release `stateMutex` immediately** before calling `serviceController.*`, persisting to Room, cancelling `lookupScope`, or waiting for any service event.
+   - Incoming `onServiceEvent(...)` calls enter the buffered `Channel` without acquiring `stateMutex` on the caller thread — making callback deadlocks structurally impossible.
+3. **Zero blocking on `lookupScope`:** On Pause or Stop, `lookupScope.coroutineContext.cancelChildren()` is fired without `join()`ing. A hung network lookup adds **0 ms** to microphone teardown.
+
+---
+
+## 5. Representative Interface Contracts (Logical Design — Not Source Code)
 
 ```text
-// domain/repository/DictionaryProvider.kt (interface only in M1; HTTP impl in M3)
-interface DictionaryProvider {
-    val providerId: String
-    suspend fun lookup(normalizedWord: String): ProviderResult
+// domain/session/SessionServiceController.kt
+interface SessionServiceController {
+    // Caller-site startForegroundService(); MUST catch SecurityException /
+    // ForegroundServiceStartNotAllowedException and return StartDispatchResult.Failed
+    fun startSession(sessionId: String, attemptId: String): StartDispatchResult
+    fun requestPause(sessionId: String, attemptId: String)
+    fun requestStop(sessionId: String, attemptId: String)
+}
+
+sealed interface StartDispatchResult {
+    data object Dispatched : StartDispatchResult
+    data class Failed(val error: SessionError) : StartDispatchResult
+}
+
+// core/model/ServiceLifecycleEvent.kt (non-blocking events from ReadingSessionService)
+sealed interface ServiceLifecycleEvent {
+    val sessionId: String
+    val attemptId: String
+    data class Started(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
+    data class StartFailed(override val sessionId: String, override val attemptId: String, val error: SessionError) : ServiceLifecycleEvent
+    data class Paused(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
+    data class Stopped(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
+    data class FatalError(override val sessionId: String, override val attemptId: String, val error: SessionError) : ServiceLifecycleEvent
 }
 
 // recognition/RecognitionPipeline.kt (stub in M1; local VAD/STT in M2–M3)
@@ -136,38 +179,29 @@ interface RecognitionPipeline {
     suspend fun stopAndClearBuffers()   // MUST zero/discard transient audio buffers
 }
 
+// domain/repository/DictionaryProvider.kt (interface only in M1; HTTP impl in M3)
+interface DictionaryProvider {
+    val providerId: String
+    suspend fun lookup(normalizedWord: String): ProviderResult
+}
+
 // domain/session/SessionCoordinator.kt
 interface SessionCoordinator {
     val uiState: StateFlow<SessionSnapshot>
     suspend fun requestStart(permissions: PermissionSnapshot)
-    suspend fun requestPause()          // Never awaits lookupScope
+    suspend fun requestPause()          // Sends command via SessionServiceController; never awaits lookupScope
     suspend fun requestResume(permissions: PermissionSnapshot) // Visible Activity only
     suspend fun requestStop()           // Idempotent; never awaits lookupScope
-    fun onServiceEvent(event: ServiceLifecycleEvent)
-}
-
-// presentation/ResultPresenter.kt (in-app sink in M1; overlay/notif router in M4)
-interface ResultPresenter {
-    suspend fun present(result: AcceptedWordResult, context: PresentationContext)
-    fun clearActivePresentation()
+    fun submitServiceEvent(event: ServiceLifecycleEvent) // Non-blocking trySend into buffered Channel
 }
 ```
 
 ---
 
-## 5. Dependency Direction Rule & Anti-Patterns Prohibited
+## 6. Dependency Direction Rule
 
 - `feature/*` → `domain/*` → `core/model/*`
 - `data/*` → `domain/repository/*` + `core/database/*` + `core/model/*`
-- `service/*` → `core/model/*` + `recognition/*` (interface) + callback/event sink into `SessionCoordinator`
-- **`core/model/*` and `domain/*` must contain zero `android.*` imports**, keeping business logic and `SessionStateMachine` 100% JVM unit-testable.
-- **No circular dependencies** between `service` and `SessionCoordinator`: `ReadingSessionService` emits typed `ServiceLifecycleEvent`s (`Started`, `StartFailed`, `PauseRequested`, `StopRequested`, `PermissionRevoked`, `CaptureSilenced`, `Destroyed`) rather than calling repositories or HTTP clients.
-- **No premature abstraction:** One `:app` module, one `AppContainer`, direct constructor injection, zero EventBus/reflection magic.
-
----
-
-## 6. Why Single-Module Over Multi-Module for M1
-
-- **Pros:** Zero inter-module Gradle script duplication, faster initial setup, straightforward Room/KSP/Compose wiring, easier code review in early milestones.
-- **Cons:** Package boundaries are enforced by discipline/code review rather than compiler visibility across Gradle modules.
-- **Revisit trigger:** Split into `:core:model`, `:core:database`, `:feature:*` only if clean-build times or contributor count justify it post-M3.
+- `service/*` → `core/model/*` + `recognition/*` (interface) + `SessionServiceController` impl + non-blocking `ServiceLifecycleEvent` sink
+- **`core/model/*` and `domain/*` contain zero `android.*` imports** (100% JVM unit-testable).
+- **Single-module rationale:** Zero inter-module Gradle boilerplate, faster initial setup, clean Room/KSP/Compose wiring; revisit multi-module split only if build time or team size warrants it post-M3.
