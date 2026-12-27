@@ -114,6 +114,9 @@ User taps Start/Resume in visible Activity
        highestSeenAttemptSeq = attemptSeq
        enqueue StartCmd(sessionId, attemptId, attemptSeq, startId) into single-lane serviceCommandChannel
   -> Single-lane queue executes StartCmd (strictly after any in-flight teardown completes!):
+       // Note: Ordinary Pause/Stop teardowns finish FIRST with Paused(old)/Stopped(old) and clear owned IDs;
+       // a StartCmd that later runs with ownedAttemptId == null starts fresh (NO misleading AttemptSuperseded!).
+       // Coordinator T15 strictly forbids issuing a superseding StartCmd while in STOPPING(PAUSE|STOP).
        if (olderAttemptStillOwned && oldSId != sessionId) {
            // Cross-session supersession is PROHIBITED: leave old undisturbed, never call stopSelfResult!
            submitServiceEvent(StartFailed(sessionId, attemptId, attemptSeq, SessionError.SessionMismatch))

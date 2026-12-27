@@ -216,12 +216,25 @@ interface SessionCoordinator {
     suspend fun requestStart(permissions: PermissionSnapshot)
     suspend fun requestPause()          // Sends command via SessionServiceController; never awaits lookupScope
     suspend fun requestResume(permissions: PermissionSnapshot) // Visible Activity only
-    // Explicit same-session supersession handover (T15): atomically sets expectedSuperseded*
-    // under stateMutex before swapping activeAttempt* and dispatching startSession(...).
+    // Explicit same-session supersession handover (T15) — allowed ONLY from STARTING or LISTENING.
+    // Atomically sets expectedSuperseded* under stateMutex before swapping activeAttempt* and
+    // dispatching startSession(...). Strictly REJECTED with Rejected(TeardownInProgress) during
+    // STOPPING so ordinary Paused/Stopped finalization and duration accounting complete intact.
     // Cross-session supersession is prohibited; ordinary Start/Resume stay rejected when active.
-    suspend fun requestSupersedingAttempt(permissions: PermissionSnapshot)
+    suspend fun requestSupersedingAttempt(permissions: PermissionSnapshot): SupersedeRequestResult
     suspend fun requestStop()           // Idempotent; never awaits lookupScope
     fun submitServiceEvent(event: ServiceLifecycleEvent) // Non-blocking trySend into Channel.UNLIMITED (non-dropping)
+}
+
+sealed interface SupersedeRequestResult {
+    data object Dispatched : SupersedeRequestResult
+    data class Rejected(val reason: SupersedeRejectionReason) : SupersedeRequestResult
+}
+
+enum class SupersedeRejectionReason {
+    TeardownInProgress,
+    InvalidState,
+    PermissionOrVisibilityMissing
 }
 ```
 
