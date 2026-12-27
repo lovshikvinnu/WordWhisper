@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -23,6 +24,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.wordwhisper.R
 import com.wordwhisper.di.AppContainer
+import com.wordwhisper.ui.history.HistoryScreen
+import com.wordwhisper.ui.history.HistoryViewModel
 import com.wordwhisper.ui.saved.SavedVocabularyScreen
 import com.wordwhisper.ui.saved.SavedVocabularyViewModel
 import com.wordwhisper.ui.session.ReadingSessionScreen
@@ -35,6 +38,7 @@ private enum class WordWhisperDestination(
 ) {
     READING("reading", R.string.tab_reading, Icons.AutoMirrored.Filled.MenuBook),
     SAVED("saved", R.string.tab_saved, Icons.Filled.Bookmark),
+    HISTORY("history", R.string.tab_history, Icons.Filled.History),
 }
 
 @Composable
@@ -100,6 +104,18 @@ fun WordWhisperNavHost(container: AppContainer) {
                     ),
                 )
                 SavedVocabularyScreen(viewModel = savedViewModel)
+            }
+
+            composable(WordWhisperDestination.HISTORY.route) {
+                val historyViewModel: HistoryViewModel = viewModel(
+                    factory = HistoryViewModel.factory(
+                        historyRepository = container.sessionHistoryRepository,
+                        observeSavedWordsUseCase = container.observeSavedWordsUseCase,
+                        saveWordUseCase = container.saveWordUseCase,
+                        removeSavedWordUseCase = container.removeSavedWordUseCase,
+                    ),
+                )
+                HistoryScreen(viewModel = historyViewModel)
             }
         }
     }

@@ -11,13 +11,18 @@ import com.wordwhisper.data.local.WordWhisperDatabase
 import com.wordwhisper.data.remote.DictionaryApiClient
 import com.wordwhisper.data.remote.FreeDictionaryApiClient
 import com.wordwhisper.data.repository.DictionaryRepositoryImpl
+import com.wordwhisper.data.repository.SessionHistoryRepositoryImpl
 import com.wordwhisper.domain.repository.DictionaryRepository
+import com.wordwhisper.domain.repository.SessionHistoryRepository
 import com.wordwhisper.domain.usecase.LookupWordUseCase
 import com.wordwhisper.domain.usecase.ObserveSavedWordsUseCase
 import com.wordwhisper.domain.usecase.RemoveSavedWordUseCase
 import com.wordwhisper.domain.usecase.SaveWordUseCase
 import com.wordwhisper.domain.util.FuzzyWordMatcher
 import com.wordwhisper.service.ReadingSessionController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Manual constructor-injection container.
@@ -29,11 +34,15 @@ class AppContainer(context: Context) {
     private val connectivityManager: ConnectivityManager? =
         appContext.getSystemService(ConnectivityManager::class.java)
 
+    val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val database: WordWhisperDatabase = Room.databaseBuilder(
         appContext,
         WordWhisperDatabase::class.java,
         WordWhisperDatabase.DATABASE_NAME,
-    ).build()
+    )
+        .addMigrations(WordWhisperDatabase.MIGRATION_1_2)
+        .build()
 
     private val offlineDictionary: OfflineDictionary = SqliteOfflineDictionary(appContext)
 
@@ -75,4 +84,6 @@ class AppContainer(context: Context) {
 
     val sessionController: ReadingSessionController = ReadingSessionController()
     val displayPreferences: DisplayPreferences = DisplayPreferences(appContext)
+    val sessionHistoryRepository: SessionHistoryRepository =
+        SessionHistoryRepositoryImpl(database.readingSessionDao())
 }

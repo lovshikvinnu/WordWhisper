@@ -29,6 +29,7 @@ import com.wordwhisper.data.local.DisplayPreferences
 import com.wordwhisper.domain.model.LookupResult
 import com.wordwhisper.domain.model.SessionState
 import com.wordwhisper.domain.model.WordDefinition
+import com.wordwhisper.domain.repository.SessionHistoryRepository
 import com.wordwhisper.domain.usecase.LookupWordUseCase
 import com.wordwhisper.domain.usecase.ObserveSavedWordsUseCase
 import com.wordwhisper.domain.usecase.RemoveSavedWordUseCase
@@ -50,6 +51,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -66,9 +68,12 @@ class ReadingSessionService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeAudioRecord = AtomicReference<AudioRecord?>(null)
+    private val activeSessionId = AtomicLong(0L)
 
+    private lateinit var applicationScope: CoroutineScope
     private lateinit var controller: ReadingSessionController
     private lateinit var displayPreferences: DisplayPreferences
+    private lateinit var sessionHistoryRepository: SessionHistoryRepository
     private lateinit var lookupWordUseCase: LookupWordUseCase
     private lateinit var saveWordUseCase: SaveWordUseCase
     private lateinit var removeSavedWordUseCase: RemoveSavedWordUseCase
@@ -94,8 +99,10 @@ class ReadingSessionService : Service() {
     override fun onCreate() {
         super.onCreate()
         val container = (application as WordWhisperApp).container
+        applicationScope = container.applicationScope
         controller = container.sessionController
         displayPreferences = container.displayPreferences
+        sessionHistoryRepository = container.sessionHistoryRepository
         lookupWordUseCase = container.lookupWordUseCase
         saveWordUseCase = container.saveWordUseCase
         removeSavedWordUseCase = container.removeSavedWordUseCase
@@ -126,6 +133,7 @@ class ReadingSessionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        closeActiveSessionRow()
         overlayManager.dismiss()
         spokenLookupJob?.cancel()
         spokenLookupJob = null
@@ -161,6 +169,7 @@ class ReadingSessionService : Service() {
             return
         }
 
+        ensureActiveSessionRow()
         startAudioPipeline()
     }
 
@@ -203,6 +212,7 @@ class ReadingSessionService : Service() {
             return
         }
 
+        ensureActiveSessionRow()
         startAudioPipeline()
     }
 
@@ -419,6 +429,16 @@ class ReadingSessionService : Service() {
             controller.onSpokenLookupResult(result)
 
             if (result is LookupResult.Success) {
+                val sessionId = activeSessionId.get()
+                if (sessionId > 0L) {
+                    applicationScope.launch {
+                        sessionHistoryRepository.recordWord(
+                            sessionId = sessionId,
+                            word = result.definition.word,
+                            definition = result.definition.definition,
+                        )
+                    }
+                }
                 routeResolvedDefinition(result.definition)
             }
         }
@@ -465,10 +485,33 @@ class ReadingSessionService : Service() {
         }
     }
 
+    private fun ensureActiveSessionRow() {
+        if (activeSessionId.get() > 0L) return
+        applicationScope.launch {
+            val existing = activeSessionId.get()
+            if (existing > 0L) return@launch
+            val createdId = sessionHistoryRepository.startSession()
+            if (!activeSessionId.compareAndSet(0L, createdId)) {
+                // Another start raced ahead; close the extra empty row cleanly.
+                sessionHistoryRepository.deleteSession(createdId)
+            }
+        }
+    }
+
+    private fun closeActiveSessionRow() {
+        val sessionId = activeSessionId.getAndSet(0L)
+        if (sessionId > 0L) {
+            applicationScope.launch {
+                sessionHistoryRepository.endSession(sessionId)
+            }
+        }
+    }
+
     private fun cleanupAndStop(
         finalState: SessionState = SessionState.STOPPED,
         message: String? = null,
     ) {
+        closeActiveSessionRow()
         overlayManager.dismiss()
         spokenLookupJob?.cancel()
         spokenLookupJob = null

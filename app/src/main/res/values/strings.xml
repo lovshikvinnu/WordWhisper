@@ -3,6 +3,7 @@
     <string name="app_name">WordWhisper</string>
     <string name="tab_reading">Reading</string>
     <string name="tab_saved">Saved</string>
+    <string name="tab_history">History</string>
     <string name="notification_channel_name">Reading Session</string>
     <string name="notification_channel_description">Shows when WordWhisper is listening on-device during an active reading session.</string>
     <string name="notification_listening">Listening on-device (microphone active)</string>
