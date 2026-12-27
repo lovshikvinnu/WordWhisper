@@ -1,98 +1,143 @@
 # WordWhisper — Implementation Governance
 
-## 1. Roles
+**Status:** Phase 0 — Architecture & Planning (documentation only; preserving and expanding baseline governance on `main`)
 
-### ChatGPT — System Architect and Reviewer
-- Owns product architecture and technical direction.
-- Writes and maintains requirements, architecture specifications, and ADRs.
-- Sends bounded planning assignments to Antigravity.
-- Reviews implementation-plan PRs and implementation PRs.
-- Approves, requests revisions, or rejects work against documented criteria.
-- Does not claim code was tested unless test evidence is available.
+---
+
+## 1. Roles and Responsibilities
+
+### ChatGPT — System Architect and Architecture Reviewer
+- Owns product architecture, technical direction, and ADR authority.
+- Maintains/approves requirements, architecture specifications, and ADRs.
+- Issues bounded planning assignments to Antigravity.
+- Reviews planning PRs and implementation PRs against requirements, architecture, Android platform constraints, privacy, security, and test evidence.
+- Explicitly approves, requests revisions, or rejects work.
+- Never claims code or behavior was tested without objective test/device evidence.
 
 ### Antigravity — Planning and Implementation Engineer
-- Reads the current approved specifications before planning or coding.
-- Produces implementation plans and document-only PRs when requested.
-- Does not make undocumented architecture changes.
-- Begins code implementation only after explicit approval of the relevant plan PR.
-- Reports changed files, design decisions, commands, test output, build output, and known limitations.
+- Inspects the repository and current approved specs before any planning or coding.
+- Produces documentation-only planning PRs (including Phase 0 and per-milestone plans) when assigned.
+- Never makes undocumented architecture changes, silent dependency swaps, or unauthorized coding.
+- Begins application implementation **only** after explicit approval referencing the exact planning PR and commit/revision.
+- Reports exact files changed, commands executed, full build/test output (including failures), device verification status, and known limitations.
 
-### User — Product Owner
-- Owns product priorities and final product acceptance.
-- Provides target-device testing and feedback.
-- Approves material product-scope changes.
+### Product Owner (User)
+- Owns product vision, priorities, and final product acceptance.
+- Approves material scope changes and trade-offs (e.g., battery vs. accuracy, model storage size).
+- Performs physical-device reading validation and provides feedback.
 
-### GitHub — Source of truth
-- Stores requirements, architecture, ADRs, plans, source code, tests, and review decisions.
-- PRs are the formal checkpoints.
+### GitHub — Source of Truth
+- Holds specifications, ADRs, milestone plans, source code, tests, benchmark reports, and formal PR review decisions.
+- Pull Requests are the mandatory governance checkpoints.
 
-## 2. Mandatory milestone workflow
+---
 
-1. ChatGPT authors architecture/specification for the milestone.
-2. ChatGPT sends Antigravity a planning-only assignment.
-3. Antigravity reads the current repository documents and opens a PR containing implementation-plan documents only.
-4. Antigravity must not modify application source code, build configuration, or runtime behaviour in this planning PR, except where a document-only change is explicitly impossible and approved in advance.
-5. ChatGPT reviews the PR against requirements, architecture, security, privacy, Android constraints, tests, and acceptance criteria.
-6. If changes are required, Antigravity revises the plan and requests review again.
-7. Only an explicit approval from ChatGPT authorizes implementation of that milestone.
-8. Antigravity implements the approved plan in a separate implementation PR.
-9. ChatGPT reviews code, tests, architecture compliance, and evidence.
-10. User confirms milestone acceptance.
+## 2. Planning-Before-Coding Workflow
 
-## 3. Approval semantics
+1. **Specification:** ChatGPT defines/confirms milestone scope and architecture constraints.
+2. **Planning assignment:** ChatGPT assigns a bounded planning task to Antigravity.
+3. **Repository inspection:** Antigravity inspects the live repo, branch state, and existing docs before making changes.
+4. **Documentation-only planning PR:** Antigravity opens a PR containing plan/architecture docs only on a dedicated branch (e.g., `docs/phase-0-architecture`, `docs/m1-plan`).
+   - **Strict prohibition:** No application source code, Gradle build configuration, Android manifest, or executable behavior may be added in a planning PR unless explicitly pre-approved in writing.
+5. **Architecture review:** ChatGPT reviews the PR against requirements, Android restrictions, security/privacy, testing plans, and internal consistency.
+6. **Revision loop (if needed):** Antigravity addresses review findings and re-requests review.
+7. **Explicit approval gate:** Only explicit written approval from ChatGPT authorizes moving to implementation for that specific milestone.
+8. **Implementation PR:** Antigravity implements strictly the approved plan on a separate feature branch and opens an implementation PR.
+9. **Code & evidence review:** ChatGPT reviews code diff, architecture conformance, test results, and device evidence.
+10. **Product acceptance:** Product Owner validates on a physical Android device and confirms milestone acceptance before merging/advancing.
 
-- “Looks good”, “continue”, or general discussion is not approval.
-- Approval must identify the exact PR and plan revision/commit reviewed.
-- Approval applies only to the scope of that PR.
-- A change to an approved architecture decision requires a new review.
-- Antigravity must not infer approval from silence.
+---
 
-## 4. Planning PR contents
+## 3. Approval Gates & Semantics
 
-Each planning PR must include:
-- Summary and scope.
-- Requirements mapped to proposed implementation tasks.
-- Proposed package/file structure.
-- Component interfaces and responsibilities.
-- Data model and migration plan.
-- Dependency list with versions and licenses.
-- Android permissions and service lifecycle plan where applicable.
-- Error handling and state transitions.
-- Unit, instrumented, and device test plan.
-- Acceptance criteria and verification commands.
-- Risks, unresolved questions, and alternatives considered.
-- Explicit confirmation that no application code was implemented.
+- Informal remarks (*"looks good"*, *"continue"*, *"nice"*, or general discussion) do **not** constitute implementation approval.
+- A valid approval must explicitly identify:
+  - The milestone authorized (e.g., `M1`)
+  - The exact PR number/URL
+  - The exact commit/revision reviewed
+  - Any conditions or deferred items
+- Approval applies **strictly** to the scoped milestone/PR. It never grants blanket approval for subsequent milestones.
+- Silence is **never** implied approval.
 
-## 5. Implementation PR contents
+### Phase / Milestone Gates
 
-Each implementation PR must include:
-- Approved plan reference and revision.
+| Gate | Required Before | Approver |
+|---|---|---|
+| **G0 — Phase 0 Architecture Gate** | **M1 documentation-only planning PR only** — G0 does **not** authorize application scaffolding, Gradle setup, manifest creation, or any coding | ChatGPT + Product Owner |
+| **G1 — M1 Plan Approval Gate** | Starting M1 application scaffolding/coding (requires separate M1 documentation-only planning PR & explicit approval of that exact PR/commit) | ChatGPT |
+| **G2 — M2 Speech Benchmark Gate** | Locking `sherpa-onnx` vs. `Vosk`, model weights, and thresholds | ChatGPT + Product Owner |
+| **G3 — M3 Dictionary Gate** | Integrating live dictionary provider and cache schema | ChatGPT |
+| **G4 — M4 Presentation Gate** | Implementing overlay card + screen-off notification surface | ChatGPT |
+| **G5 — M5 Hardening & Device Gate** | Accepting continuous screen-off operation & battery behavior | ChatGPT + Product Owner |
+| **G6 — M6 MVP Release Gate** | Declaring MVP complete / release candidate | ChatGPT + Product Owner |
+
+> **Explicit gate rule:** No milestone receives blanket approval. G0 unlocks **M1 planning only**; M1 implementation requires explicit ChatGPT approval of the separate M1 planning PR and exact reviewed commit.
+
+---
+
+## 4. PR Review Requirements
+
+### Planning PR Checklist
+- Summary, scope, and explicit statement of what is **out of scope**.
+- Requirements (`FR-*`, `AC-*`, `PAC-*`) mapped to planned tasks.
+- Proposed package/file structure respecting [`SYSTEM_ARCHITECTURE.md`](SYSTEM_ARCHITECTURE.md).
+- Component interfaces, state transitions, and error handling.
+- Data model and Room migration plan (where applicable).
+- Dependencies with versions and licenses (or marked TBD with selection rule).
+- Android permissions and foreground-service lifecycle impact.
+- Unit, instrumented, and physical-device test plan with verification commands.
+- Risks, open questions, assumptions, and alternatives considered.
+- Cross-document consistency check completed.
+- **Explicit confirmation that no application code was implemented.**
+
+### Implementation PR Checklist
+- Reference to the exact approved planning PR and commit/revision.
 - Files changed and responsibility of each.
-- Architecture deviations (none unless pre-approved).
-- Tests added/changed and exact commands run.
-- Full test/build results, including failures.
-- Device/emulator verification and limitations.
-- Dependency/model license and checksum changes.
-- Privacy and permission impact.
-- Known issues and follow-up work.
+- Architecture deviations (expected: **None**, unless pre-approved via ADR/change control).
+- Exact build and test commands executed.
+- Complete build/test output (including any skipped or failing tests — never omit failures).
+- Physical-device / emulator verification evidence and known limitations.
+- Dependency/model licenses and SHA-256 checksum updates.
+- Privacy & merged-manifest permission diff (verifying [`SECURITY_AND_PRIVACY.md`](SECURITY_AND_PRIVACY.md)).
+- Known issues and follow-up items.
 
-## 6. Change control
+---
 
-- No silent dependency substitution.
-- No new network service, API, permission, telemetry, analytics, or account requirement without approval.
-- No paid dependency or service.
-- No raw audio persistence/upload.
-- No auto-start microphone capture after reboot.
-- No screen wake for dictionary results.
-- Any change to a locked ADR requires an ADR update and review.
+## 5. Testing and Acceptance Requirements
 
-## 7. Definition of done
+Every milestone must include the applicable subset of:
+1. **JVM unit tests:** Deterministic tests for state transitions, validation, filtering, dedup, caching, JSON parsing, error mapping, and idempotency.
+2. **Android instrumented tests:** Permissions, FGS lifecycle, notification channels/actions, overlay fallback, and Room migrations.
+3. **Physical-device validation:** Required for microphone capture, screen-off operation, Android 13–16 FGS behavior, OEM battery management, audio interruptions, microphone privacy toggle, Task Manager termination, latency, RAM, and battery drain.
+4. **Evidence rule:** No test, benchmark, or compatibility claim may be stated as "passed" or "verified" without attaching or citing the actual command/device run output.
 
-A milestone is complete only when:
-- Its acceptance criteria are met.
-- Required automated tests pass.
-- Relevant physical-device checks are recorded.
-- No unresolved critical/high-severity defect remains without explicit acceptance.
-- Documentation is updated.
-- The implementation PR has been reviewed and accepted.
-- The user confirms product acceptance where applicable.
+---
+
+## 6. Deviation and Change-Control Process
+
+A formal change request (ADR update or PR note approved by ChatGPT) is **required** before:
+- Substituting or adding any dependency, HTTP stack, DI framework, or speech runtime.
+- Introducing any new network service, endpoint, API, permission, account, analytics, or telemetry.
+- Introducing any paid dependency, API key, or subscription.
+- Changing raw-audio handling, logging, or data-retention rules.
+- Adding `BOOT_COMPLETED`, `WAKE_LOCK`, `USE_FULL_SCREEN_INTENT`, or TTS.
+- Modifying an **Accepted (Prior v1.0 Baseline)** ADR (`ADR-001`, `ADR-002`, `ADR-004`–`ADR-010`).
+- Changing approved product requirements (requires Product Owner approval).
+
+If an engineer discovers during implementation that an approved plan is blocked or contradicts an Android OS constraint:
+1. **Stop** the affected change immediately.
+2. Document the factual finding, platform constraint, and options.
+3. Escalate via PR comment / issue to ChatGPT before applying a workaround.
+
+---
+
+## 7. Definition of Done
+
+A milestone is complete **only** when:
+- All milestone exit criteria and mapped `AC-*` / `PAC-*` criteria are met.
+- Required automated tests pass with recorded command output.
+- Applicable physical-device verification is recorded.
+- No unresolved critical/high-severity defect remains without explicit Product Owner & Architect sign-off.
+- Relevant documentation and ADRs reflect the implemented reality.
+- The implementation PR has been reviewed and explicitly approved by ChatGPT.
+- The Product Owner confirms acceptance where applicable.
