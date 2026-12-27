@@ -120,14 +120,18 @@ app/src/main/java/com/wordwhisper/app/
                                                       (stub M1; local-only M2–M3)
 ```
 
-### Notification-Originating Pause / Stop Event Delivery
+### Notification-Originating Pause / Stop Event Delivery (FIFO Two-Event Protocol)
 
 When the user taps **Pause** or **Stop** inside the ongoing notification:
-1. The `PendingIntent` (`FLAG_IMMUTABLE`) targets `ReadingSessionService` directly with `ACTION_PAUSE` or `ACTION_STOP` (carrying `sessionId` and `attemptId`).
-2. `ReadingSessionService` immediately performs its **own** teardown: `recognitionPipeline.stopAndClearBuffers()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, and `stopSelf()`.
-3. Even as the service is stopping (or inside `onDestroy()` safety-net cleanup), it pushes a typed `ServiceLifecycleEvent` (`ServicePaused(sessionId, attemptId)` or `ServiceStopped(sessionId, attemptId)`) via **`eventSink.trySend(...)`** onto the **`AppContainer`-owned** buffered `Channel<ServiceLifecycleEvent>` — which outlives the `Service` instance!
-4. `SessionCoordinator`'s application-scoped collector consumes that event, updates `SessionStateMachine` to `PAUSED` or `STOPPED`, cancels/detaches `lookupScope` (never awaiting it), and persists the state to Room.
-5. **No Room/DB work or HTTP calls ever occur inside `ReadingSessionService`.**
+1. The `PendingIntent` (`FLAG_IMMUTABLE`) targets `ReadingSessionService` directly with `ACTION_PAUSE` or `ACTION_STOP` (carrying **`sessionId` and `attemptId`**).
+2. `ReadingSessionService` validates **`intent.sessionId == ownedSessionId && intent.attemptId == ownedAttemptId && !isTearingDown`**. If stale/mismatched, the service **ignores the intent completely** and returns `START_NOT_STICKY` (never touches a newer active attempt and never calls `stopSelfResult(startId)` on a stale intent's `startId`!).
+3. If matching and active, the service marks `isTearingDown = true` and **immediately enqueues `PauseRequested(sId, aId)` (or `StopRequested(sId, aId)`)** via non-blocking `eventSink.trySend(...)` onto the **`AppContainer`-owned FIFO buffered `Channel<ServiceLifecycleEvent>`** *before* teardown executes.
+4. The service performs its **own** teardown: `recognitionPipeline.stopAndClearBuffers()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, clears owned `(sessionId, attemptId, startId)`, calls **`stopSelfResult(startId)`**, and enqueues **`Paused(sId, aId)` (or `Stopped(sId, aId)`)** into the same FIFO `Channel` (which outlives the `Service` instance!).
+5. `SessionCoordinator`'s application-scoped collector consumes the events **strictly in FIFO order**:
+   - `PauseRequested(sId, aId)` → transitions `LISTENING → STOPPING(pending = PAUSE)` (if not already `STOPPING`), cancels/detaches `lookupScope` (never awaits it).
+   - `Paused(sId, aId)` → transitions `STOPPING(pending = PAUSE) → PAUSED` and persists `PAUSED` to Room.
+   - *(Identical sequence for `StopRequested` → `STOPPING(pending = STOP)` → `Stopped` → `STOPPED` + `endedAt`.)*
+6. **No Room/DB work or HTTP calls ever occur inside `ReadingSessionService`.**
 
 ---
 
@@ -167,6 +171,8 @@ sealed interface ServiceLifecycleEvent {
     val attemptId: String
     data class Started(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
     data class StartFailed(override val sessionId: String, override val attemptId: String, val error: SessionError) : ServiceLifecycleEvent
+    data class PauseRequested(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
+    data class StopRequested(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
     data class Paused(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
     data class Stopped(override val sessionId: String, override val attemptId: String) : ServiceLifecycleEvent
     data class FatalError(override val sessionId: String, override val attemptId: String, val error: SessionError) : ServiceLifecycleEvent

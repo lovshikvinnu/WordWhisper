@@ -54,12 +54,12 @@ Two **strictly separate** channels registered at app startup (API 26+ native; `m
 | `reading_session_ongoing` | Reading session status | `IMPORTANCE_LOW` | Silent, no vibration | `VISIBILITY_PUBLIC` (only non-sensitive session status: *"WordWhisper reading session active"*) | Required ongoing FGS notification during `LISTENING` with **Pause** and **Stop** actions. |
 | `word_lookup_results` | Word definitions | `IMPORTANCE_DEFAULT` (or `LOW` — finalize in M4) | Silent, no vibration burst | `VISIBILITY_PRIVATE` (respects OS lock-screen privacy) | **Created in M1, unused until M4** (never wakes display, never uses `FULL_SCREEN_INTENT`). |
 
-### Ongoing Notification Actions (M1 Stub)
-- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`, carrying `sessionId` and `attemptId`). The service immediately runs its **own** teardown (`stopAndClearBuffers()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, `stopSelf()`) and pushes `ServiceLifecycleEvent.Paused(sessionId, attemptId)` via non-blocking `eventSink.trySend(...)` to the `AppContainer` buffered `Channel`. `SessionCoordinator` then transitions `STOPPING(PAUSE) → PAUSED` and persists `PAUSED`.
-- **Stop action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_STOP`, carrying `sessionId` and `attemptId`). The service runs its **own** teardown and pushes `ServiceLifecycleEvent.Stopped(sessionId, attemptId)` via `eventSink.trySend(...)`. `SessionCoordinator` transitions `STOPPING(STOP) → STOPPED` and persists `STOPPED` + `endedAt`.
+### Ongoing Notification Actions (M1 Stub — FIFO Two-Event Protocol)
+- **Pause action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_PAUSE`, carrying `sessionId` and `attemptId`). Service validates `sId == ownedSessionId && aId == ownedAttemptId && !isTearingDown` (stale intents ignored without calling `stopSelfResult(startId)`!), sets `isTearingDown = true`, pushes **`PauseRequested(sId, aId)`** into the `AppContainer` FIFO buffered `Channel`, executes its own teardown (`stopAndClearBuffers()`, `stopForeground(STOP_FOREGROUND_REMOVE)`, clears owned IDs, calls `stopSelfResult(startId)`), and pushes **`Paused(sId, aId)`**. `SessionCoordinator` observes `LISTENING → STOPPING(PAUSE) → PAUSED` in order and persists `PAUSED`.
+- **Stop action** → internal `PendingIntent` (`FLAG_IMMUTABLE`) to `ReadingSessionService` (`ACTION_STOP`, carrying `sessionId` and `attemptId`). Same validation and FIFO two-event protocol: **`StopRequested(sId, aId)`** → teardown + `stopSelfResult(startId)` → **`Stopped(sId, aId)`**. `SessionCoordinator` observes `LISTENING → STOPPING(STOP) → STOPPED` and persists `STOPPED` + `endedAt`.
 - **Content tap** → opens main `Activity` (`FLAG_IMMUTABLE`).
 - **NO background Resume action:** Because **Pause stops the microphone FGS**, no ongoing notification remains during `PAUSED`, and no notification action ever attempts to restart microphone capture from the background.
-- **No Room/DB or HTTP inside `ReadingSessionService`:** Persistence is performed exclusively by `SessionCoordinator` / repositories after receiving the non-blocking event.
+- **No Room/DB or HTTP inside `ReadingSessionService`:** Persistence is performed exclusively by `SessionCoordinator` / repositories after receiving the non-blocking events.
 
 ---
 
@@ -116,7 +116,7 @@ User taps Start/Resume in visible Activity
        } catch (SecurityException / ForegroundServiceStartNotAllowedException / MissingForegroundServiceTypeException) {
            stopAndClearBuffers()
            eventSink.trySend(StartFailed(sessionId, attemptId, err)) // SERVICE-SITE failure!
-           stopSelf()
+           stopSelfResult(startId)
        }
   -> Coordinator collector validates (state == STARTING && matching sessionId && attemptId):
        - Match    -> LISTENING (persist LISTENING)
@@ -131,14 +131,20 @@ In-app Pause:
   -> serviceController.requestPause(sessionId, attemptId)
 
 Service teardown (in-app command OR notification ACTION_PAUSE):
-  ReadingSessionService ONLY executes:
-    1. recognitionPipeline.stopAndClearBuffers()
-    2. stopForeground(STOP_FOREGROUND_REMOVE)
-    3. stopSelf()
-    4. eventSink.trySend(Paused(sessionId, attemptId)) // non-blocking Channel in AppContainer
+  ReadingSessionService validates (sId == ownedSessionId && aId == ownedAttemptId && !isTearingDown):
+    - If stale/mismatch -> IGNORE completely & return START_NOT_STICKY (never call stopSelfResult!)
+    - If matching active attempt:
+        1. isTearingDown = true
+        2. eventSink.trySend(PauseRequested(sId, aId)) // FIFO Channel in AppContainer
+        3. recognitionPipeline.stopAndClearBuffers()
+        4. stopForeground(STOP_FOREGROUND_REMOVE)
+        5. clear owned (sessionId, attemptId, startId)
+        6. stopSelfResult(startId)                     // never kills a newer queued ACTION_START!
+        7. eventSink.trySend(Paused(sId, aId))
 
-Coordinator collector receives Paused(sId, aId):
-  -> locks stateMutex: STOPPING(pending=PAUSE) -> PAUSED (UI reports PAUSED ONLY now!)
+Coordinator collector consumes FIFO Channel (strict sId && aId match):
+  -> PauseRequested(sId, aId): LISTENING -> STOPPING(pending=PAUSE) (no-op if already STOPPING(PAUSE))
+  -> Paused(sId, aId): STOPPING(pending=PAUSE) -> PAUSED (UI reports PAUSED ONLY now!)
   -> UNLOCKS stateMutex -> persists PAUSED in Room
   -> Resume requires opening WordWhisper visibly again!
 ```
@@ -146,11 +152,15 @@ Coordinator collector receives Paused(sId, aId):
 ### Stop (In-App or Ongoing Notification Action — Idempotent)
 ```text
 Stop triggered from STARTING, LISTENING, STOPPING(PAUSE), PAUSED, or ERROR:
-  -> If FGS running/starting: state -> STOPPING(pendingStopReason = STOP),
+  -> In-app: if FGS running/starting, state -> STOPPING(pendingStopReason = STOP),
      cancelChildren() on lookupScope (NEVER await!), serviceController.requestStop(sId, aId)
-  -> Service executes stopAndClearBuffers(), stopForeground(REMOVE), stopSelf(),
-     eventSink.trySend(Stopped(sId, aId))
-  -> Coordinator collector transitions -> STOPPED, persists STOPPED + endedAt
+  -> Service validates (sId == ownedSessionId && aId == ownedAttemptId && !isTearingDown):
+       stale -> IGNORE & return START_NOT_STICKY (never kill newer A2!)
+       match -> isTearingDown = true, trySend(StopRequested), stopAndClearBuffers(),
+                stopForeground(REMOVE), clear owned IDs, stopSelfResult(startId), trySend(Stopped)
+  -> Coordinator collector consumes FIFO Channel (strict sId && aId match):
+       StopRequested -> STOPPING(STOP) (no-op if already STOPPING(STOP))
+       Stopped       -> STOPPED, persists STOPPED + endedAt
   -> If already PAUSED/ERROR (no FGS running): finalize STOPPED + endedAt directly
 ```
 
