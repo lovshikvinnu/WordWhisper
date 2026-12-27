@@ -100,6 +100,39 @@ See [PRIVACY.md](PRIVACY.md) for the full privacy statement.
 
 ---
 
+## Download & Install
+
+> **Source-only release:** There is currently **no prebuilt APK** attached to the [WordWhisper v1.0.0 release](https://github.com/lovshikvinnu/WordWhisper/releases/tag/v1.0.0). A signed, publicly distributable APK will be considered separately after third-party binary redistribution verification and release signing are completed.
+
+To install WordWhisper on an Android phone (**Android 8.0+ / API 26+**, `arm64-v8a`) right now, build it locally from source:
+
+1. **Get the source code** — download the source archive from the [v1.0.0 release page](https://github.com/lovshikvinnu/WordWhisper/releases/tag/v1.0.0) or clone the repository:
+   ```powershell
+   git clone https://github.com/lovshikvinnu/WordWhisper.git
+   cd WordWhisper
+   ```
+2. **Download the offline models and build the dictionary** (see prerequisites in [Setup & Build](#setup--build)):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\download_models.ps1
+   python scripts\build_offline_dict.py
+   ```
+3. **Build the debug APK:**
+   ```powershell
+   .\gradlew.bat assembleDebug --no-daemon
+   ```
+   The APK is created at `app\build\outputs\apk\debug\app-arm64-v8a-debug.apk`.
+4. **Install on your phone:**
+   - **Via USB (`adb`):** enable USB debugging on your phone, connect it, and run:
+     ```powershell
+     adb install -r app\build\outputs\apk\debug\app-arm64-v8a-debug.apk
+     ```
+   - **Via file transfer:** copy `app-arm64-v8a-debug.apk` to your phone, open it, and allow installing apps from your file manager when prompted.
+   - **Via Android Studio:** open the folder after Step 2, select your device or emulator, and click **Run**.
+
+After launching, tap the microphone button to grant microphone access (and optional notifications). To enable floating cards over Kindle/PDF apps, open **Settings → Display** and tap **Grant Overlay Permission**.
+
+---
+
 ## Setup & Build
 
 **Prerequisites:**
