@@ -107,7 +107,7 @@ How should `saved_vocabulary_items` retain definitions when the user clears `dic
 | `normalized_word` | `TEXT` | `NOT NULL`, `UNIQUE INDEX` | One bookmark per canonical word |
 | `display_word` | `TEXT` | `NOT NULL` | Snapshot display word |
 | `phonetic_text` | `TEXT` | `NULL` | Snapshot phonetic text |
-| `meanings_json` | `TEXT` | `NOT NULL` | Self-contained snapshot (empty/null-guarded if user saves an uncached word for offline reminder — TBD `M1-OD-07`) |
+| `meanings_json` | `TEXT` | `NOT NULL` | Self-contained snapshot (empty array allowed if user saves an uncached word for offline reminder — see **`M1-OD-10`**) |
 | `source_provider` | `TEXT` | `NULL` | Provider attribution snapshot |
 | `source_url` | `TEXT` | `NULL` | Source attribution link snapshot |
 | `snapshot_schema_version` | `INTEGER` | `NOT NULL DEFAULT 1` | Matches JSON contract version |

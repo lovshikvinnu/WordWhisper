@@ -15,7 +15,7 @@
 - `android.permission.FOREGROUND_SERVICE_MICROPHONE` — normal manifest permission (required API 34+ for `microphone` FGS type).
 - `android.permission.POST_NOTIFICATIONS` — runtime permission on Android 13 (API 33+).
 
-*(Deferred to M3: `INTERNET` and `ACCESS_NETWORK_STATE` — or keep declared only once network lookup is actually wired in M3, minimizing M1 permissions! Deferred to M4: `SYSTEM_ALERT_WINDOW`.)*
+*(Deferred to M3: `INTERNET` and `ACCESS_NETWORK_STATE` — minimizing M1 permissions per **`M1-OD-12`**. Deferred to M4: `SYSTEM_ALERT_WINDOW`.)*
 
 ### Service Declaration Spec (Logical Design — No XML File Added)
 - Component: `ReadingSessionService`
@@ -85,7 +85,7 @@ Two **strictly separate** channels registered at app startup (API 26+ native; `m
    - *Known limitation:* WordWhisper does not verify speaker identity; ambient speech/TV may occasionally trigger false lookups once speech recognition is added in M2+.
 2. **Request `RECORD_AUDIO`:** System runtime dialog on explicit user tap. If permanently denied (*Don't ask again*), show actionable **Open App Settings** button without looping dialogs.
 3. **Request `POST_NOTIFICATIONS` (API 33+):** Separate in-context rationale explaining ongoing controls + screen-off silent result notifications. Never gate starting a session solely on `POST_NOTIFICATIONS`.
-4. **Pre-session reduced-mode disclosure:** Whenever `hasRecordAudio == true` and `hasPostNotifications == false` (API 33+), display a concise non-deceptive disclosure banner/sheet **before** entering `STARTING`, requiring user awareness (optionally acknowledge-once via DataStore or always show inline).
+4. **Pre-session reduced-mode disclosure (`M1-OD-13`):** Whenever `hasRecordAudio == true` and `hasPostNotifications == false` (API 33+), display a concise non-deceptive persistent inline banner right above **Start Reading** (recommended to avoid adding DataStore solely for an acknowledge-once flag in M1).
 5. **No `SYSTEM_ALERT_WINDOW` prompt in M1:** Overlay permission belongs to **M4**.
 
 ---
