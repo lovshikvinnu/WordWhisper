@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.wordwhisper.BuildConfig
 import com.wordwhisper.domain.model.WordDefinition
 import com.wordwhisper.ui.theme.WordWhisperTheme
 import kotlinx.coroutines.CoroutineScope
@@ -171,7 +172,9 @@ class FloatingCardOverlayManager(
             windowManager.addView(view, params)
             composeView = view
             viewTreeOwner = owner
-            Log.d(TAG, "Floating overlay shown for word=\"${definition.word}\"")
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "Floating overlay shown for word=\"${definition.word}\"")
+            }
             true
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to attach floating overlay: ${t.message ?: t.javaClass.simpleName}")
