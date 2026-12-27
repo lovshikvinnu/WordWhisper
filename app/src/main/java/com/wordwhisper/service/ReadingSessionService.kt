@@ -281,6 +281,13 @@ class ReadingSessionService : Service() {
             wordFilter = SpokenWordFilter(
                 maxWords = SpokenWordFilter.DEFAULT_MAX_WORDS_WITH_MATCHER,
                 wordMatcher = wordMatcher,
+                triggerPrefixProvider = {
+                    if (displayPreferences.settings.value.requireTriggerPrefix) {
+                        SpokenWordFilter.DEFAULT_TRIGGER_PREFIX
+                    } else {
+                        null
+                    }
+                },
                 onRejected = { _, normalized, reason ->
                     if (BuildConfig.DEBUG) {
                         Log.d(TAG, "rejected=\"$normalized\" ($reason)")

@@ -1,8 +1,12 @@
 package com.wordwhisper.di
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.room.Room
 import com.wordwhisper.data.local.DisplayPreferences
+import com.wordwhisper.data.local.OfflineDictionary
+import com.wordwhisper.data.local.SqliteOfflineDictionary
 import com.wordwhisper.data.local.WordWhisperDatabase
 import com.wordwhisper.data.remote.DictionaryApiClient
 import com.wordwhisper.data.remote.FreeDictionaryApiClient
@@ -16,17 +20,22 @@ import com.wordwhisper.domain.util.FuzzyWordMatcher
 import com.wordwhisper.service.ReadingSessionController
 
 /**
- * Manual constructor-injection container for Milestone 1.
+ * Manual constructor-injection container.
  */
 class AppContainer(context: Context) {
 
     private val appContext: Context = context.applicationContext
+
+    private val connectivityManager: ConnectivityManager? =
+        appContext.getSystemService(ConnectivityManager::class.java)
 
     private val database: WordWhisperDatabase = Room.databaseBuilder(
         appContext,
         WordWhisperDatabase::class.java,
         WordWhisperDatabase.DATABASE_NAME,
     ).build()
+
+    private val offlineDictionary: OfflineDictionary = SqliteOfflineDictionary(appContext)
 
     // Lazily loaded off the main thread on first spoken-word or fuzzy fallback lookup.
     private val fuzzyWordMatcherLazy: FuzzyWordMatcher? by lazy {
@@ -39,13 +48,23 @@ class AppContainer(context: Context) {
 
     fun getFuzzyWordMatcher(): FuzzyWordMatcher? = fuzzyWordMatcherLazy
 
+    private fun isNetworkValidated(): Boolean {
+        val cm = connectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val capabilities = cm.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
     private val apiClient: DictionaryApiClient = FreeDictionaryApiClient()
 
     val dictionaryRepository: DictionaryRepository = DictionaryRepositoryImpl(
         cachedDefinitionDao = database.cachedDefinitionDao(),
         savedWordDao = database.savedWordDao(),
         apiClient = apiClient,
+        offlineDictionary = offlineDictionary,
         wordMatcherProvider = ::getFuzzyWordMatcher,
+        isOnline = ::isNetworkValidated,
     )
 
     val lookupWordUseCase: LookupWordUseCase = LookupWordUseCase(dictionaryRepository)

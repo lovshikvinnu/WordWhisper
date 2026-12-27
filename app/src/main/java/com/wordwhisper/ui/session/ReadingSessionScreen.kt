@@ -165,6 +165,7 @@ fun ReadingSessionScreen(
             },
             onFloatingCardChanged = viewModel::onSetFloatingCardEnabled,
             onLockScreenNotificationsChanged = viewModel::onSetLockScreenNotificationsEnabled,
+            onRequireTriggerPrefixChanged = viewModel::onSetRequireTriggerPrefix,
         )
 
         LookupSection(
@@ -403,6 +404,7 @@ private fun DisplaySettingsCard(
     onOpenOverlaySettings: () -> Unit,
     onFloatingCardChanged: (Boolean) -> Unit,
     onLockScreenNotificationsChanged: (Boolean) -> Unit,
+    onRequireTriggerPrefixChanged: (Boolean) -> Unit,
 ) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -479,6 +481,28 @@ private fun DisplaySettingsCard(
                 Switch(
                     checked = settings.lockScreenNotificationsEnabled,
                     onCheckedChange = onLockScreenNotificationsChanged,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Require 'meaning' prefix",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "Noisy rooms: say \"meaning <word>\"",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.requireTriggerPrefix,
+                    onCheckedChange = onRequireTriggerPrefixChanged,
                 )
             }
         }

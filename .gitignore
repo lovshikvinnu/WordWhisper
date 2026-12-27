@@ -45,6 +45,7 @@ Thumbs.db
 # Kotlin / KSP
 .kotlin/
 
-# Local ONNX models and prebuilt AARs (do not commit large binaries)
+# Local ONNX models, offline dictionary DB, and prebuilt AARs (do not commit large binaries)
 app/src/main/assets/models/
+app/src/main/assets/offline_dict.db
 app/libs/*.aar

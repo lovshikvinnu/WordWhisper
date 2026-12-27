@@ -1,16 +1,20 @@
 package com.wordwhisper.data.repository
 
+import com.wordwhisper.data.local.OfflineDictionary
+import com.wordwhisper.data.local.OfflineDictionaryEntry
 import com.wordwhisper.data.local.dao.CachedDefinitionDao
 import com.wordwhisper.data.local.dao.SavedWordDao
 import com.wordwhisper.data.local.entity.CachedDefinitionEntity
 import com.wordwhisper.data.local.entity.SavedWordEntity
 import com.wordwhisper.data.remote.DictionaryApiClient
 import com.wordwhisper.data.remote.DictionaryApiResponse
+import com.wordwhisper.domain.model.DefinitionSource
 import com.wordwhisper.domain.model.LookupResult
 import com.wordwhisper.domain.model.SavedWord
 import com.wordwhisper.domain.model.WordDefinition
 import com.wordwhisper.domain.repository.DictionaryRepository
 import com.wordwhisper.domain.util.FuzzyWordMatcher
+import com.wordwhisper.domain.util.Lemmatizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -21,7 +25,9 @@ class DictionaryRepositoryImpl(
     private val cachedDefinitionDao: CachedDefinitionDao,
     private val savedWordDao: SavedWordDao,
     private val apiClient: DictionaryApiClient,
+    private val offlineDictionary: OfflineDictionary? = null,
     private val wordMatcherProvider: (() -> FuzzyWordMatcher?)? = null,
+    private val isOnline: () -> Boolean = { true },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : DictionaryRepository {
 
@@ -31,67 +37,113 @@ class DictionaryRepositoryImpl(
             return LookupResult.EmptyInput
         }
 
-        // 1. Check local Room cache first for the exact normalized word.
+        // 1. Exact Room cached_definitions hit.
         cachedDefinitionDao.getByWord(normalized)?.let { cached ->
-            return LookupResult.Success(cached.toDomain(fromCache = true))
+            return LookupResult.Success(cached.toDomain(source = DefinitionSource.CACHED))
         }
 
-        // 2. For spoken words, run offline phonetic/fuzzy resolution first if the word isn't
-        //    an exact wordlist match, avoiding a wasted 404 round-trip for near-misses like
-        //    "plegmatic" -> "phlegmatic" or "surrendivity" -> "serendipity".
-        if (isSpokenWord) {
-            val matcher = getMatcherOnIo()
-            val fuzzyMatch = matcher?.match(normalized)
-            if (fuzzyMatch != null && !fuzzyMatch.isExact && fuzzyMatch.word != normalized) {
-                val resolved = lookupExact(
-                    targetWord = fuzzyMatch.word,
-                    heardAs = normalized,
-                    suggestions = fuzzyMatch.suggestions,
-                )
-                if (resolved is LookupResult.Success) {
-                    return resolved
-                }
+        // 2. Exact bundled offline dictionary hit (instant, works in airplane mode).
+        //    When online, attempt Free Dictionary API enrichment; on any error/404,
+        //    return the offline entry seamlessly without error.
+        resolveFromOfflineOrEnrich(
+            targetWord = normalized,
+            heardAs = null,
+            suggestions = emptyList(),
+        )?.let { return it }
+
+        // 3. Exact online API lookup when offline dictionary does not have the word.
+        var exactOnlineError: LookupResult.NetworkError? = null
+        if (isOnline()) {
+            when (val onlineResult = fetchOnlineAndCache(normalized, heardAs = null, suggestions = emptyList())) {
+                is LookupResult.Success -> return onlineResult
+                is LookupResult.NetworkError -> exactOnlineError = onlineResult
+                is LookupResult.NotFound, LookupResult.EmptyInput -> Unit
             }
         }
 
-        // 3. Fallback to the keyless Free Dictionary API (with 5xx retry in client).
-        return when (val exactResult = lookupExact(normalized, heardAs = null, suggestions = emptyList())) {
-            is LookupResult.NotFound -> {
-                val matcher = getMatcherOnIo()
-                val fuzzyMatch = matcher?.match(normalized)
-                if (fuzzyMatch != null && fuzzyMatch.word != normalized) {
-                    val corrected = lookupExact(
-                        targetWord = fuzzyMatch.word,
-                        heardAs = normalized,
-                        suggestions = fuzzyMatch.suggestions,
-                    )
-                    if (corrected is LookupResult.Success) {
-                        return corrected
-                    }
-                }
-                val suggestions = matcher?.suggest(normalized, maxSuggestions = 2).orEmpty()
-                LookupResult.NotFound(word = normalized, suggestions = suggestions)
-            }
-            else -> exactResult
+        // 4. Lightweight lemmatization / inflection fallback (e.g. "ephemerally" -> "ephemeral").
+        for (lemma in Lemmatizer.candidates(normalized)) {
+            resolveCandidate(
+                candidate = lemma,
+                heardAs = normalized,
+                suggestions = emptyList(),
+            )?.let { return it }
         }
+
+        // 5. Phonetic + Levenshtein fuzzy match fallback.
+        val matcher = getMatcherOnIo()
+        val fuzzyMatch = matcher?.match(normalized)
+        if (fuzzyMatch != null && fuzzyMatch.word != normalized) {
+            resolveCandidate(
+                candidate = fuzzyMatch.word,
+                heardAs = normalized,
+                suggestions = fuzzyMatch.suggestions,
+            )?.let { return it }
+        }
+
+        if (exactOnlineError != null && offlineDictionary == null) {
+            return exactOnlineError
+        }
+
+        val suggestions = matcher?.suggest(normalized, maxSuggestions = 2).orEmpty()
+        return LookupResult.NotFound(word = normalized, suggestions = suggestions)
     }
 
-    private suspend fun lookupExact(
-        targetWord: String,
-        heardAs: String?,
+    private suspend fun resolveCandidate(
+        candidate: String,
+        heardAs: String,
         suggestions: List<String>,
-    ): LookupResult {
-        cachedDefinitionDao.getByWord(targetWord)?.let { cached ->
+    ): LookupResult.Success? {
+        cachedDefinitionDao.getByWord(candidate)?.let { cached ->
             return LookupResult.Success(
                 cached.toDomain(
-                    fromCache = true,
+                    source = DefinitionSource.CACHED,
                     heardAs = heardAs,
                     suggestions = suggestions,
                 )
             )
         }
 
-        return when (val response = apiClient.fetchDefinition(targetWord)) {
+        resolveFromOfflineOrEnrich(candidate, heardAs, suggestions)?.let { return it }
+
+        if (isOnline()) {
+            val onlineResult = fetchOnlineAndCache(candidate, heardAs, suggestions)
+            if (onlineResult is LookupResult.Success) {
+                return onlineResult
+            }
+        }
+        return null
+    }
+
+    private suspend fun resolveFromOfflineOrEnrich(
+        targetWord: String,
+        heardAs: String?,
+        suggestions: List<String>,
+    ): LookupResult.Success? {
+        val offlineEntry = offlineDictionary?.lookup(targetWord) ?: return null
+
+        if (isOnline()) {
+            val enriched = fetchOnlineAndCache(targetWord, heardAs = heardAs, suggestions = suggestions)
+            if (enriched is LookupResult.Success) {
+                return enriched
+            }
+        }
+
+        return LookupResult.Success(
+            offlineEntry.toDomain(
+                heardAs = heardAs,
+                suggestions = suggestions,
+                timestamp = clock(),
+            )
+        )
+    }
+
+    private suspend fun fetchOnlineAndCache(
+        targetWord: String,
+        heardAs: String?,
+        suggestions: List<String>,
+    ): LookupResult =
+        when (val response = apiClient.fetchDefinition(targetWord)) {
             is DictionaryApiResponse.Success -> {
                 val remote = response.definition
                 val now = clock()
@@ -106,7 +158,7 @@ class DictionaryRepositoryImpl(
                 cachedDefinitionDao.upsert(entity)
                 LookupResult.Success(
                     entity.toDomain(
-                        fromCache = false,
+                        source = DefinitionSource.ONLINE,
                         heardAs = heardAs,
                         suggestions = suggestions,
                     )
@@ -120,7 +172,6 @@ class DictionaryRepositoryImpl(
                 message = response.message,
             )
         }
-    }
 
     private suspend fun getMatcherOnIo(): FuzzyWordMatcher? {
         val provider = wordMatcherProvider ?: return null
@@ -159,7 +210,7 @@ class DictionaryRepositoryImpl(
     }
 
     private fun CachedDefinitionEntity.toDomain(
-        fromCache: Boolean,
+        source: DefinitionSource,
         heardAs: String? = null,
         suggestions: List<String> = emptyList(),
     ): WordDefinition =
@@ -170,7 +221,26 @@ class DictionaryRepositoryImpl(
             definition = definition,
             example = example,
             cachedAt = cachedAt,
-            fromCache = fromCache,
+            fromCache = source == DefinitionSource.CACHED,
+            source = source,
+            heardAs = heardAs,
+            suggestions = suggestions,
+        )
+
+    private fun OfflineDictionaryEntry.toDomain(
+        heardAs: String?,
+        suggestions: List<String>,
+        timestamp: Long,
+    ): WordDefinition =
+        WordDefinition(
+            word = word,
+            phonetic = null,
+            partOfSpeech = partOfSpeech,
+            definition = definition,
+            example = example,
+            cachedAt = timestamp,
+            fromCache = false,
+            source = DefinitionSource.OFFLINE_DICTIONARY,
             heardAs = heardAs,
             suggestions = suggestions,
         )

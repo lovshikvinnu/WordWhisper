@@ -124,4 +124,5 @@ if (-not $Force -and $AllPresent) {
 }
 
 Write-Host "`nDone. Model assets are ready under $ModelsDir (ASR: $Model)" -ForegroundColor Green
+Write-Host "Optional: run 'python scripts\build_offline_dict.py' for the bundled offline English dictionary."
 Write-Host "Next: rebuild/reinstall the app so assets/models/ is packaged into the APK."

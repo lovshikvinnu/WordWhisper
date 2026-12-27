@@ -46,6 +46,24 @@ android {
         noCompress += "onnx"
     }
 
+    // Default to arm64-v8a to cut unused x86/armeabi-v7a native libs (~100+ MB savings).
+    // Override for emulators via: -PtargetAbis=arm64-v8a,x86_64
+    val targetAbis = (project.findProperty("targetAbis") as? String)
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.toTypedArray()
+        ?: arrayOf("arm64-v8a")
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include(*targetAbis)
+            isUniversalApk = false
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

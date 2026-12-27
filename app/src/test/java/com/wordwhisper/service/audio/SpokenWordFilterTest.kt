@@ -144,4 +144,33 @@ class SpokenWordFilterTest {
             reasons,
         )
     }
+
+    @Test
+    fun `enforces noisy-room meaning trigger prefix dynamically`() {
+        var prefixEnabled = true
+        val reasons = mutableListOf<String>()
+        val filter = SpokenWordFilter(
+            maxWords = 4,
+            triggerPrefixProvider = {
+                if (prefixEnabled) SpokenWordFilter.DEFAULT_TRIGGER_PREFIX else null
+            },
+            onRejected = { _, normalized, reason -> reasons.add("$normalized:$reason") },
+        )
+
+        assertNull(filter.filter("ephemeral"))
+        assertNull(filter.filter("meaning"))
+        assertEquals("ephemeral", filter.filter("Meaning ephemeral."))
+
+        // Turning off trigger prefix takes effect immediately on the next utterance.
+        prefixEnabled = false
+        assertEquals("ubiquitous", filter.filter("ubiquitous"))
+
+        assertEquals(
+            listOf(
+                "ephemeral:missingTriggerPrefix",
+                "meaning:missingTriggerPrefix",
+            ),
+            reasons,
+        )
+    }
 }

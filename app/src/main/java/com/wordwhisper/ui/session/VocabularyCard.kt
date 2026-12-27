@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
+import com.wordwhisper.domain.model.DefinitionSource
 import com.wordwhisper.domain.model.WordDefinition
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -86,7 +87,11 @@ fun VocabularyCard(
                     enabled = false,
                     label = {
                         Text(
-                            text = if (definition.fromCache) "Cached locally" else "Fetched & cached",
+                            text = when (definition.source) {
+                                DefinitionSource.CACHED -> "Cached"
+                                DefinitionSource.OFFLINE_DICTIONARY -> "Offline dictionary"
+                                DefinitionSource.ONLINE -> "Fetched online"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                         )
                     },

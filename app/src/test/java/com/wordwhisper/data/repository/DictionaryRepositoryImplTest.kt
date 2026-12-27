@@ -1,5 +1,7 @@
 package com.wordwhisper.data.repository
 
+import com.wordwhisper.data.local.OfflineDictionary
+import com.wordwhisper.data.local.OfflineDictionaryEntry
 import com.wordwhisper.data.local.dao.CachedDefinitionDao
 import com.wordwhisper.data.local.dao.SavedWordDao
 import com.wordwhisper.data.local.entity.CachedDefinitionEntity
@@ -7,6 +9,7 @@ import com.wordwhisper.data.local.entity.SavedWordEntity
 import com.wordwhisper.data.remote.DictionaryApiClient
 import com.wordwhisper.data.remote.DictionaryApiResponse
 import com.wordwhisper.data.remote.RemoteDefinition
+import com.wordwhisper.domain.model.DefinitionSource
 import com.wordwhisper.domain.model.LookupResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,8 +56,131 @@ class DictionaryRepositoryImplTest {
         assertTrue(result is LookupResult.Success)
         val wordDef = (result as LookupResult.Success).definition
         assertTrue(wordDef.fromCache)
+        assertEquals(DefinitionSource.CACHED, wordDef.source)
         assertEquals("eloquent", wordDef.word)
         assertEquals(0, fakeApi.callCount)
+    }
+
+    @Test
+    fun `offline dictionary hit skips API in airplane mode`() = runTest {
+        val fakeOffline = FakeOfflineDictionary(
+            mapOf(
+                "ephemeral" to OfflineDictionaryEntry(
+                    word = "ephemeral",
+                    partOfSpeech = "adjective",
+                    definition = "Lasting a very short time.",
+                    example = null,
+                )
+            )
+        )
+        val fakeApi = FakeDictionaryApiClient(DictionaryApiResponse.Error("No network"))
+        val repo = DictionaryRepositoryImpl(
+            cachedDefinitionDao = FakeCachedDefinitionDao(),
+            savedWordDao = FakeSavedWordDao(),
+            apiClient = fakeApi,
+            offlineDictionary = fakeOffline,
+            isOnline = { false },
+        )
+
+        val result = repo.lookupWord("ephemeral") as LookupResult.Success
+        assertEquals(DefinitionSource.OFFLINE_DICTIONARY, result.definition.source)
+        assertEquals("Lasting a very short time.", result.definition.definition)
+        assertEquals(0, fakeApi.callCount)
+    }
+
+    @Test
+    fun `offline dictionary hit falls back cleanly when online API fails`() = runTest {
+        val fakeOffline = FakeOfflineDictionary(
+            mapOf(
+                "phlegmatic" to OfflineDictionaryEntry(
+                    word = "phlegmatic",
+                    partOfSpeech = "adjective",
+                    definition = "Having an unemotional and stolidly calm disposition.",
+                    example = null,
+                )
+            )
+        )
+        val fakeApi = FakeDictionaryApiClient(DictionaryApiResponse.Error("HTTP 503", statusCode = 503))
+        val repo = DictionaryRepositoryImpl(
+            cachedDefinitionDao = FakeCachedDefinitionDao(),
+            savedWordDao = FakeSavedWordDao(),
+            apiClient = fakeApi,
+            offlineDictionary = fakeOffline,
+            isOnline = { true },
+        )
+
+        val result = repo.lookupWord("phlegmatic") as LookupResult.Success
+        assertEquals(DefinitionSource.OFFLINE_DICTIONARY, result.definition.source)
+        assertEquals(1, fakeApi.callCount)
+    }
+
+    @Test
+    fun `offline dictionary hit enriches and caches when online API succeeds`() = runTest {
+        val fakeCache = FakeCachedDefinitionDao()
+        val fakeOffline = FakeOfflineDictionary(
+            mapOf(
+                "quell" to OfflineDictionaryEntry(
+                    word = "quell",
+                    partOfSpeech = "verb",
+                    definition = "Offline gloss for quell.",
+                    example = null,
+                )
+            )
+        )
+        val fakeApi = FakeDictionaryApiClient(
+            DictionaryApiResponse.Success(
+                RemoteDefinition(
+                    word = "quell",
+                    phonetic = "/kwɛl/",
+                    partOfSpeech = "verb",
+                    definition = "Put an end to, typically by force.",
+                    example = "Extra troops were called to quell the unrest.",
+                )
+            )
+        )
+        val repo = DictionaryRepositoryImpl(
+            cachedDefinitionDao = fakeCache,
+            savedWordDao = FakeSavedWordDao(),
+            apiClient = fakeApi,
+            offlineDictionary = fakeOffline,
+            isOnline = { true },
+            clock = { 55_000L },
+        )
+
+        val first = repo.lookupWord("quell") as LookupResult.Success
+        assertEquals(DefinitionSource.ONLINE, first.definition.source)
+        assertEquals("/kwɛl/", first.definition.phonetic)
+        assertEquals(1, fakeApi.callCount)
+
+        val second = repo.lookupWord("quell") as LookupResult.Success
+        assertEquals(DefinitionSource.CACHED, second.definition.source)
+        assertEquals(1, fakeApi.callCount)
+    }
+
+    @Test
+    fun `lemmatizer resolves inflected word against offline dictionary`() = runTest {
+        val fakeOffline = FakeOfflineDictionary(
+            mapOf(
+                "ephemeral" to OfflineDictionaryEntry(
+                    word = "ephemeral",
+                    partOfSpeech = "adjective",
+                    definition = "Lasting a very short time.",
+                    example = null,
+                )
+            )
+        )
+        val repo = DictionaryRepositoryImpl(
+            cachedDefinitionDao = FakeCachedDefinitionDao(),
+            savedWordDao = FakeSavedWordDao(),
+            apiClient = FakeDictionaryApiClient(DictionaryApiResponse.NotFound),
+            offlineDictionary = fakeOffline,
+            isOnline = { false },
+        )
+
+        val result = repo.lookupWord("ephemerally") as LookupResult.Success
+        assertEquals("ephemeral", result.definition.word)
+        assertEquals("ephemerally", result.definition.heardAs)
+        assertEquals(DefinitionSource.OFFLINE_DICTIONARY, result.definition.source)
     }
 
     @Test
@@ -80,11 +206,13 @@ class DictionaryRepositoryImplTest {
 
         val first = repo.lookupWord("Sonder") as LookupResult.Success
         assertFalse(first.definition.fromCache)
+        assertEquals(DefinitionSource.ONLINE, first.definition.source)
         assertEquals(42_000L, first.definition.cachedAt)
         assertEquals(1, fakeApi.callCount)
 
         val second = repo.lookupWord("sonder") as LookupResult.Success
         assertTrue(second.definition.fromCache)
+        assertEquals(DefinitionSource.CACHED, second.definition.source)
         assertEquals(1, fakeApi.callCount)
     }
 
@@ -118,6 +246,12 @@ class DictionaryRepositoryImplTest {
         repo.removeSavedWord("ephemeral")
         assertFalse(repo.observeIsSaved("ephemeral").first())
         assertEquals(1, repo.observeSavedWords().first().size)
+    }
+
+    private class FakeOfflineDictionary(
+        private val entries: Map<String, OfflineDictionaryEntry>,
+    ) : OfflineDictionary {
+        override suspend fun lookup(word: String): OfflineDictionaryEntry? = entries[word]
     }
 
     private class FakeCachedDefinitionDao : CachedDefinitionDao {

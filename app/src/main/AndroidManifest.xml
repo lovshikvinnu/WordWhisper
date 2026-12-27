@@ -4,6 +4,7 @@
     <!-- INTERNET is only used for the keyless Free Dictionary API fallback.
          Audio stays strictly in memory on-device; never recorded to disk or uploaded. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />

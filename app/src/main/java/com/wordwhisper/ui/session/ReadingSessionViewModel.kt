@@ -119,6 +119,10 @@ class ReadingSessionViewModel(
         displayPreferences?.setLockScreenNotificationsEnabled(enabled)
     }
 
+    fun onSetRequireTriggerPrefix(enabled: Boolean) {
+        displayPreferences?.setRequireTriggerPrefix(enabled)
+    }
+
     fun onQueryChanged(newQuery: String) {
         _uiState.update { it.copy(query = newQuery) }
     }

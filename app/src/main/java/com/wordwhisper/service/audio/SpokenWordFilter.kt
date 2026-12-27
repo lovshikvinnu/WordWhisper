@@ -8,7 +8,9 @@ import java.util.Locale
  * - ignores bracketed/parenthesized Whisper non-speech artifacts (e.g. "[BLANK_AUDIO]")
  * - strips punctuation and normalizes whitespace
  * - lowercases with [Locale.ROOT]
+ * - optionally enforces a dynamic noisy-room trigger prefix (e.g. "meaning <word>")
  * - ignores stop words / common hallucination fallbacks
+ * - rejects collapsed 2-word fragments containing possessive "'s" (e.g. "Rinda's V")
  * - allows 2..[maxWords] words ONLY when [wordMatcher] collapses them to a high-confidence
  *   single dictionary word (e.g. "rrend vose" -> "rendezvous")
  * - debounces identical normalized outputs within [debounceWindowMs]
@@ -21,6 +23,7 @@ class SpokenWordFilter(
     private val debounceWindowMs: Long = DEFAULT_DEBOUNCE_WINDOW_MS,
     private val stopWords: Set<String> = DEFAULT_STOP_WORDS,
     private val wordMatcher: FuzzyWordMatcher? = null,
+    private val triggerPrefixProvider: (() -> String?)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onRejected: ((raw: String, normalized: String, reason: String) -> Unit)? = null,
 ) {
@@ -28,11 +31,27 @@ class SpokenWordFilter(
     private var lastAcceptedAtMs: Long = Long.MIN_VALUE
 
     fun filter(rawTranscript: String): String? {
-        val cleaned = normalize(rawTranscript)
+        var cleaned = normalize(rawTranscript)
         if (cleaned.isEmpty()) {
             onRejected?.invoke(rawTranscript, cleaned, "empty")
             return null
         }
+
+        // Optional noisy-room trigger prefix (e.g. "meaning ephemeral" -> "ephemeral").
+        val requiredPrefix = triggerPrefixProvider?.invoke()?.trim()?.lowercase(Locale.ROOT)
+        if (!requiredPrefix.isNullOrEmpty()) {
+            val prefixToken = "$requiredPrefix "
+            if (!cleaned.startsWith(prefixToken)) {
+                onRejected?.invoke(rawTranscript, cleaned, "missingTriggerPrefix")
+                return null
+            }
+            cleaned = cleaned.removePrefix(prefixToken).trim()
+            if (cleaned.isEmpty()) {
+                onRejected?.invoke(rawTranscript, cleaned, "emptyAfterPrefix")
+                return null
+            }
+        }
+
         if (cleaned in stopWords) {
             onRejected?.invoke(rawTranscript, cleaned, "stopWord")
             return null
@@ -87,6 +106,7 @@ class SpokenWordFilter(
         const val DEFAULT_MAX_WORDS = 2
         const val DEFAULT_MAX_WORDS_WITH_MATCHER = 4
         const val DEFAULT_DEBOUNCE_WINDOW_MS = 5_000L
+        const val DEFAULT_TRIGGER_PREFIX = "meaning"
 
         /**
          * Common Whisper fallback/hallucination words and articles that a reader
