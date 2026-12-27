@@ -216,6 +216,10 @@ interface SessionCoordinator {
     suspend fun requestStart(permissions: PermissionSnapshot)
     suspend fun requestPause()          // Sends command via SessionServiceController; never awaits lookupScope
     suspend fun requestResume(permissions: PermissionSnapshot) // Visible Activity only
+    // Explicit same-session supersession handover (T15): atomically sets expectedSuperseded*
+    // under stateMutex before swapping activeAttempt* and dispatching startSession(...).
+    // Cross-session supersession is prohibited; ordinary Start/Resume stay rejected when active.
+    suspend fun requestSupersedingAttempt(permissions: PermissionSnapshot)
     suspend fun requestStop()           // Idempotent; never awaits lookupScope
     fun submitServiceEvent(event: ServiceLifecycleEvent) // Non-blocking trySend into Channel.UNLIMITED (non-dropping)
 }
